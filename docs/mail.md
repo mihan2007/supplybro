@@ -51,10 +51,15 @@
   в «Ответах поставщиков», журнале и `wbDetail`. 0.32.1: письма без найденных цен в «Документах поставщиков» —
   строкой «Письма без цен» со ссылками на переписку (`plQuiet` / `quietMailRow`); картинки в тексте письма до 40 КБ
   (`mail_inbox.INLINE_IMAGE_KB`) в разбор не идут.
-- Вложения в ответе (0.46.0): «📎 Из папки конкурса» (`/docs`, `renderThPick`) и «📎 С компьютера» → `th.att`
-  (`renderThAtt`); отправка — форма на `/requests/reply` (`paths` JSON + `files`), сервер читает файлы папки через
-  `inside` / `_file_block`; лимит `supplier_threads.ATTACH_MAX_FILES` / `ATTACH_MAX_MB` (10 файлов, 20 МБ),
-  имена — в `mail_requests.attachment`.
+- Вложения писем (0.46.0 ответ, 0.47.0 запрос): общий блок `attWidget(holder)` — «📎 Из папки конкурса»
+  (`attTenderDocs` → `/docs`, кэш `attDocs` по папке) и «📎 С компьютера» → `holder.att`. Где: ответ в переписке
+  (`th.att`, `#thd-att`), «Документы ко всем письмам» (`rq.att`, `#rq-att`, строится один раз на конкурс —
+  `rq._attEl`), карточка письма (`L.att`, `letterTpl`). Сервер: `_read_attachments` (файлы папки — через `inside`
+  / `_file_block`), `/requests/reply` — форма (`paths` JSON + `files`), `/requests/send` — форма (`data` JSON, у
+  письма `docs` / `uploads`; `files`). Лимит `supplier_threads.ATTACH_MAX_FILES` / `ATTACH_MAX_MB` (10 / 20 МБ)
+  на письмо, на весь запрос — 60 МБ; имена — в `mail_requests.attachment`.
+- Вложения поставщика в переписке (0.47.0): `_saved_files` — файлы папки письма (`mail_inbox.saved_dir`,
+  «Прайсы, счета, КП/Почта/<дата> <поставщик>/») ссылками на `/docs/file`; у писем без папки — только названия.
 
 ## Шаблоны и фильтр по брендам
 

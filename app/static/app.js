@@ -550,6 +550,9 @@ async function loadTender() {
   prLastJob = null;
   rq.d = null;                            // письма другого конкурса — не показывать, загрузить заново при открытии
   rq.for = "";
+  rq.att = [];                            // документы ко всем письмам — у каждого конкурса свои (0.46.0)
+  rq._pick = false;
+  rq._attEl = null;
   rqPos.sel.clear();
   setMailBadge(0);
   bidLastJob = null;
@@ -3858,7 +3861,7 @@ $("mail-form").addEventListener("submit", saveMailbox);
 
 // ---------- запросы цен поставщикам (0.27.0) ----------
 
-const rq = { d: null, for: "", threads: [], sending: false, showAll: false, brands: new Set(), brandsAll: false };
+const rq = { d: null, for: "", threads: [], sending: false, showAll: false, brands: new Set(), brandsAll: false, att: [] };
 const RQ_SHOW = 12;
 const RQ_LEVEL = { green: "✅", yellow: "🟡", grey: "⛔" };
 const isEmail = (v) => /^[^@\s<>,;"']+@[^@\s<>,;"']+\.[^@\s<>,;"']+$/.test(v);
@@ -4098,6 +4101,13 @@ function rqBody(L) {
 function renderRequests() {
   const d = rq.d;
   fillRqBoxes();
+  // Блок «Документы ко всем письмам» строится один раз на конкурс (не сбивается открытый список файлов),
+  // карточки писем перерисовываются — в них подсказка и лимит с учётом этих документов.
+  if (!rq._attEl || !$("rq-att").contains(rq._attEl)) {
+    rq._attEl = attWidget(rq, { can: Boolean(d.can_send) && !document.body.classList.contains("no-purchase"),
+      title: "Документы ко всем письмам", onChange: () => renderRequests() });
+    replaceSafe($("rq-att"), rq._attEl);
+  }
   if (!d.has_spec) {
     setStatus("rq-status", "У конкурса нет спецификации в NocoDB — позиции для запроса брать неоткуда.");
     renderJournal();
@@ -4205,7 +4215,9 @@ function letterTpl(L, can) {
   return el("div", { class: "rq-tplbox" },
     el("div", { class: "rq-tplline" }, el("span", { class: "label", text: "Шаблон" }), sel, can ? ed : null),
     el("div", { class: "rq-tplflags" }, flag("xlsx", "📎 Excel с позициями", "Приложить перечень позиций в Excel"),
-      t.attach_requisites || L.req ? flag("req", "📎 реквизиты", "Приложить карточку реквизитов нашего юр. лица") : null));
+      t.attach_requisites || L.req ? flag("req", "📎 реквизиты", "Приложить карточку реквизитов нашего юр. лица") : null),
+    (rq.att || []).length ? el("div", { class: "muted small", text: "+ документы ко всем письмам: " + rq.att.map((a) => a.name).join(", ") }) : null,
+    attWidget(L, { can, extra: () => rq.att || [], title: "Ещё этому поставщику" }));
 }
 
 function letterDetails(L, can) {
@@ -4271,6 +4283,8 @@ async function sendRequests() {
   if (bad.length) return toast("Нет адреса или адрес неверный: " + bad.map((L) => L.supplier_name || "другой адресат").join(", "), true);
   const empty = chosen.filter((L) => !L.positions.length);
   if (empty.length) return toast("В письме нет позиций: " + empty.map((L) => L.supplier_name || "другой адресат").join(", "), true);
+  const heavy = chosen.filter((L) => attTooMuch(attUnion(rq.att || [], L.att || [])));
+  if (heavy.length) return toast(`Вложений слишком много (не больше ${ATT_MAX_FILES} файлов и ${ATT_MAX_MB} МБ в письме): ` + heavy.map((L) => L.supplier_name || "другой адресат").join(", "), true);
   const lim = d.limits || { per_click: 25, per_hour: 30, pause: [4, 8] };
   // 0.44.5: каждый адрес — отдельное письмо (в «Кому» только он), поэтому считаем адреса, а не карточки.
   const nMail = chosen.reduce((a, L) => a + new Set(addrList(L.to)).size, 0);
@@ -4282,12 +4296,21 @@ async function sendRequests() {
   setStatus("rq-status", `Отправляю ${nMail} писем с паузами, около ${mins} мин — страницу не закрывайте…`);
   try {
     const t = currentTender();
-    const r = await api(clientPath(`/tenders/${state.tender}/requests/send`), { folder: (t && t.folder) || "" }, jsonPost({
-      box_id: box.id, with_xlsx: true,
-      letters: chosen.map((L) => ({ key: L.key, supplier_id: L.supplier_id, supplier_name: L.supplier_name, to: L.to,
+    // Документы (0.46.0): файл с компьютера уходит на сервер один раз, письма ссылаются на него номером.
+    const uploads = [];
+    const upIndex = (f) => { let i = uploads.indexOf(f); if (i < 0) { uploads.push(f); i = uploads.length - 1; } return i; };
+    const letters = chosen.map((L) => {
+      const att = attUnion(rq.att || [], L.att || []);
+      return { key: L.key, supplier_id: L.supplier_id, supplier_name: L.supplier_name, to: L.to,
         subject: L.subject, body: L.dirty ? L.body : rqBody(L), positions: L.positions,
-        template_id: rqTpl(L).standard ? "" : rqTpl(L).id, with_xlsx: L.xlsx !== false, with_requisites: Boolean(L.req) })),
-    }));
+        template_id: rqTpl(L).standard ? "" : rqTpl(L).id, with_xlsx: L.xlsx !== false, with_requisites: Boolean(L.req),
+        docs: att.filter((a) => a.src === "folder").map((a) => a.path),
+        uploads: att.filter((a) => a.src === "pc").map((a) => upIndex(a.file)) };
+    });
+    const form = new FormData();
+    form.append("data", JSON.stringify({ box_id: box.id, with_xlsx: true, letters }));
+    for (const f of uploads) form.append("files", f, f.name);
+    const r = await api(clientPath(`/tenders/${state.tender}/requests/send`), { folder: (t && t.folder) || "" }, { method: "POST", body: form });
     const byKey = new Map(r.results.map((x) => [x.key, x]));
     let ok = 0;
     for (const L of d.letters) {
@@ -4546,7 +4569,7 @@ function renderRqBrands() {
 // письма по времени (наши справа), ответ с того ящика, с которого ушёл запрос, «Ответ не нужен».
 
 const TH_SHOW = 8;
-const th = { key: null, d: null, showAll: false, att: [], docs: null };
+const th = { key: null, d: null, showAll: false, att: [] };
 
 function thKeyOfRequest(j) {
   if (j.supplier_id) return "s" + j.supplier_id;
@@ -4593,7 +4616,6 @@ function renderThreads() {
 async function openThread(key) {
   th.key = key;
   th.d = null;
-  th.docs = null;
   $("thd-title").textContent = (thFind(key) || {}).supplier_name || "Переписка";
   $("thd-info").textContent = "Загружаю письма…";
   $("thd-reply").hidden = true;
@@ -4623,7 +4645,13 @@ function thMsg(m, i) {
     more.addEventListener("click", (e) => { e.preventDefault(); more.textContent = text.classList.toggle("cut") ? "показать полностью" : "свернуть"; });
     box.append(more);
   }
-  if (m.attachments.length) box.append(el("div", { class: "muted small", text: "📎 " + m.attachments.join(", ") }));
+  const tf = currentTender();
+  if (m.files && m.files.length && tf && tf.folder) {
+    // Вложения поставщика (0.46.0): сохранены в папку конкурса «…/Почта/<дата> <поставщик>/» — скачать отсюда.
+    box.append(el("div", { class: "th-files small" }, el("span", { class: "muted", text: "📎 " }),
+      ...m.files.map((f) => el("a", { href: clientPath("/docs/file") + "?" + new URLSearchParams({ folder: tf.folder, path: f.path }),
+        target: "_blank", title: "Скачать · в папке конкурса: " + f.path, text: f.name }))));
+  } else if (m.attachments.length) box.append(el("div", { class: "muted small", text: "📎 " + m.attachments.join(", ") }));
   if (m.status === "error" && m.error) box.append(el("div", { class: "small warn-text", text: "⚠ " + m.error }));
   return box;
 }
@@ -4645,8 +4673,8 @@ function renderThread(fresh) {
     $("thd-text").value = "";
     $("thd-to").value = (lastIn && lastIn.addr) || t.to || "";
     th.att = [];
-    $("thd-pick").hidden = true;
-    renderThAtt();
+    th._pick = false;
+    replaceSafe($("thd-att"), attWidget(th));
   }
   $("thd-from").textContent = mine ? `уйдёт с ящика ${mine.address}, ответом на письмо поставщика`
     : `запрос ушёл с ящика ${t.mailbox_address || "другого сотрудника"}${t.owner ? " (" + t.owner + ")" : ""} — ответить отсюда может только его владелец`;
@@ -4654,84 +4682,126 @@ function renderThread(fresh) {
   $("thd-done").hidden = !t.waiting;
 }
 
-// Вложения в ответ (0.46.0): поставщики просят ТЗ, чертежи, опросные листы — файлы из папки конкурса или с компьютера.
-const TH_ATT_MAX_MB = 20;
-const TH_ATT_MAX_FILES = 10;
-function thAttTotal() { return th.att.reduce((n, a) => n + (a.size || 0), 0); }
-function renderThAtt() {
-  replaceSafe($("thd-att-list"), ...th.att.map((a, i) => {
-    const x = el("button", { type: "button", title: "Убрать из письма", text: "✕" });
-    x.addEventListener("click", () => { th.att.splice(i, 1); renderThAtt(); renderThPick(); });
-    return el("span", { class: "th-chip", title: a.src === "folder" ? "Из папки конкурса: " + a.path : "С компьютера" },
-      el("span", { class: "nm", text: (a.src === "folder" ? "📁 " : "💻 ") + a.name }),
-      el("span", { class: "muted", text: fmtSize(a.size || 0) }), x);
-  }));
-  const total = thAttTotal();
-  const over = total > TH_ATT_MAX_MB * 1024 * 1024 || th.att.length > TH_ATT_MAX_FILES;
-  $("thd-att-sum").textContent = th.att.length
-    ? `вложений: ${th.att.length} · ${fmtSize(total)}` + (over ? ` — больше ${TH_ATT_MAX_MB} МБ / ${TH_ATT_MAX_FILES} файлов почта не примет` : "")
-    : "";
-  $("thd-att-sum").classList.toggle("warn-text", over);
-}
-function thDocGroup(path) {
-  const top = path.split("/")[0] || "";
-  return path.includes("/") ? top : "Папка конкурса";
-}
-function renderThPick() {
-  if (!th.docs) return;
-  const q = $("thd-pick-q").value.trim().toLowerCase();
-  const files = th.docs.filter((f) => !q || f.name.toLowerCase().includes(q));
-  if (!files.length) {
-    replaceSafe($("thd-pick-list"), el("div", { class: "muted small", text: th.docs.length ? "Ничего не нашлось." : "В папке конкурса нет файлов." }));
-    return;
-  }
-  const nodes = [];
-  let grp = null;
-  for (const f of files) {
-    const g = thDocGroup(f.name);
-    if (g !== grp) { grp = g; nodes.push(el("div", { class: "grp", text: g })); }
-    const on = th.att.some((a) => a.src === "folder" && a.path === f.path);
-    const cb = el("input", { type: "checkbox" });
-    cb.checked = on;
-    cb.addEventListener("change", () => {
-      if (cb.checked) th.att.push({ src: "folder", path: f.path, name: f.name.split("/").pop(), size: f.size });
-      else th.att = th.att.filter((a) => !(a.src === "folder" && a.path === f.path));
-      renderThAtt();
-    });
-    nodes.push(el("label", {}, cb, el("span", { class: "nm", text: f.name.split("/").pop() }),
-      el("span", { class: "muted small", text: fmtSize(f.size) })));
-  }
-  replaceSafe($("thd-pick-list"), ...nodes);
-}
-$("thd-att-folder").addEventListener("click", async () => {
-  const box = $("thd-pick");
-  if (!box.hidden) { box.hidden = true; return; }
+// ---------- вложения писем поставщикам (0.46.0) ----------
+// Поставщики просят ТЗ, чертежи, опросные листы: файлы из папки конкурса (галочкой, с поиском) или с компьютера.
+// Один блок на ответ в переписке (th.att), «Документы ко всем письмам» запроса (rq.att) и карточку письма (L.att).
+const ATT_MAX_MB = 20;
+const ATT_MAX_FILES = 10;
+const attDocs = { folder: null, files: null };
+
+async function attTenderDocs() {
   const t = currentTender();
-  if (!t || !t.folder) return setStatus("thd-status", "У конкурса нет папки с документами — приложите файл с компьютера.", true);
-  box.hidden = false;
-  if (!th.docs) {
-    replaceSafe($("thd-pick-list"), el("div", { class: "muted small", text: "Загружаю список файлов…" }));
-    try {
-      const d = await api(clientPath("/docs"), { folder: t.folder });
-      // Сначала «Конкурсная документация» и «Разъяснения», архивы в конце — ТЗ обычно там.
-      const rank = (f) => (/^конкурсная/i.test(f.name) ? 0 : /^разъяснен/i.test(f.name) ? 1 : 2) + (f.kind === "archive" ? 3 : 0);
-      th.docs = (d.files || []).slice().sort((a, b) => rank(a) - rank(b) || a.name.localeCompare(b.name, "ru"));
-    } catch (err) {
-      replaceSafe($("thd-pick-list"), el("div", { class: "small warn-text", text: "Не загрузился список: " + err.message }));
+  if (!t || !t.folder) throw new Error("у конкурса нет папки с документами — приложите файл с компьютера");
+  if (attDocs.folder === t.folder && attDocs.files) return attDocs.files;
+  const d = await api(clientPath("/docs"), { folder: t.folder });
+  // Сначала «Конкурсная документация» и «Разъяснения», архивы в конце — ТЗ обычно там.
+  const rank = (f) => (/^конкурсная/i.test(f.name) ? 0 : /^разъяснен/i.test(f.name) ? 1 : 2) + (f.kind === "archive" ? 3 : 0);
+  attDocs.files = (d.files || []).slice().sort((x, y) => rank(x) - rank(y) || x.name.localeCompare(y.name, "ru"));
+  attDocs.folder = t.folder;
+  return attDocs.files;
+}
+function attBytes(list) { return list.reduce((n, a) => n + (a.size || 0), 0); }
+function attTooMuch(list) { return list.length > ATT_MAX_FILES || attBytes(list) > ATT_MAX_MB * 1024 * 1024; }
+function attUnion(...lists) {
+  const seen = new Set();
+  const out = [];
+  for (const a of lists.flat()) {
+    const k = a.src === "folder" ? "f:" + a.path : a.file;
+    if (!seen.has(k)) { seen.add(k); out.push(a); }
+  }
+  return out;
+}
+
+// holder.att — список вложений; extra() — вложения, которые уйдут вместе с этими (для подсчёта лимита письма).
+function attWidget(holder, { can = true, extra = () => [], onChange = () => {}, title = "" } = {}) {
+  holder.att = holder.att || [];
+  const wrap = el("div", { class: "att-box" });
+  const input = el("input", { type: "file", multiple: "multiple", hidden: "hidden" });
+  input.addEventListener("change", () => {
+    for (const f of input.files) holder.att.push({ src: "pc", file: f, name: f.name, size: f.size });
+    input.value = "";
+    draw(); onChange();
+  });
+  const q = el("input", { type: "search", placeholder: "Найти файл: ТЗ, техническое задание, чертёж…" });
+  q.addEventListener("input", () => drawPick());
+  const list = el("div", { class: "att-pick-list" });
+  const done = el("button", { class: "btn ghost small", type: "button", text: "Готово" });
+  done.addEventListener("click", () => { holder._pick = false; draw(); });
+  const pick = el("div", { class: "att-pick" }, el("div", { class: "att-pick-head" }, q, done), list);
+
+  function drawPick() {
+    const files = attDocs.files || [];
+    const needle = q.value.trim().toLowerCase();
+    const shown = files.filter((f) => !needle || f.name.toLowerCase().includes(needle));
+    if (!shown.length) {
+      replaceSafe(list, el("div", { class: "muted small", text: files.length ? "Ничего не нашлось." : "В папке конкурса нет файлов." }));
       return;
     }
+    const nodes = [];
+    let grp = null;
+    for (const f of shown) {
+      const g = f.name.includes("/") ? f.name.split("/")[0] : "Папка конкурса";
+      if (g !== grp) { grp = g; nodes.push(el("div", { class: "grp", text: g })); }
+      const cb = el("input", { type: "checkbox" });
+      cb.checked = holder.att.some((a) => a.src === "folder" && a.path === f.path);
+      cb.addEventListener("change", () => {
+        if (cb.checked) holder.att.push({ src: "folder", path: f.path, name: f.name.split("/").pop(), size: f.size });
+        else holder.att = holder.att.filter((a) => !(a.src === "folder" && a.path === f.path));
+        drawChips(); onChange();
+      });
+      nodes.push(el("label", {}, cb, el("span", { class: "nm", text: f.name.split("/").pop() }),
+        el("span", { class: "muted small", text: fmtSize(f.size) })));
+    }
+    replaceSafe(list, ...nodes);
   }
-  renderThPick();
-  $("thd-pick-q").focus();
-});
-$("thd-pick-q").addEventListener("input", renderThPick);
-$("thd-pick-close").addEventListener("click", () => { $("thd-pick").hidden = true; });
-$("thd-att-pc").addEventListener("click", () => $("thd-att-input").click());
-$("thd-att-input").addEventListener("change", () => {
-  for (const f of $("thd-att-input").files) th.att.push({ src: "pc", file: f, name: f.name, size: f.size });
-  $("thd-att-input").value = "";
-  renderThAtt();
-});
+
+  const chips = el("div", { class: "att-list" });
+  const sum = el("span", { class: "muted small" });
+  function drawChips() {
+    replaceSafe(chips, ...holder.att.map((a, i) => {
+      const x = el("button", { type: "button", title: "Убрать из письма", text: "✕" });
+      x.disabled = !can;
+      x.addEventListener("click", () => { holder.att.splice(i, 1); draw(); onChange(); });
+      return el("span", { class: "att-chip", title: a.src === "folder" ? "Из папки конкурса: " + a.path : "С компьютера" },
+        el("span", { class: "nm", text: (a.src === "folder" ? "📁 " : "💻 ") + a.name }),
+        el("span", { class: "muted", text: fmtSize(a.size || 0) }), x);
+    }));
+    const all = attUnion(extra(), holder.att);
+    const over = attTooMuch(all);
+    sum.textContent = holder.att.length
+      ? `${holder.att.length} файл(ов) · ${fmtSize(attBytes(holder.att))}` + (over ? ` — в одном письме не больше ${ATT_MAX_FILES} файлов и ${ATT_MAX_MB} МБ` : "")
+      : "";
+    sum.classList.toggle("warn-text", over);
+  }
+
+  const fromFolder = el("button", { class: "btn ghost small", type: "button", title: "ТЗ, чертежи, опросные листы — из документов конкурса", text: "📎 Из папки конкурса" });
+  const fromPc = el("button", { class: "btn ghost small", type: "button", text: "📎 С компьютера" });
+  fromFolder.disabled = fromPc.disabled = !can;
+  fromPc.addEventListener("click", () => input.click());
+  fromFolder.addEventListener("click", async () => {
+    holder._pick = !holder._pick;
+    draw();
+    if (!holder._pick) return;
+    if (!attDocs.files || attDocs.folder !== (currentTender() || {}).folder) {
+      replaceSafe(list, el("div", { class: "muted small", text: "Загружаю список файлов…" }));
+      try { await attTenderDocs(); } catch (err) {
+        replaceSafe(list, el("div", { class: "small warn-text", text: "Не загрузился список: " + err.message }));
+        return;
+      }
+    }
+    drawPick();
+    q.focus();
+  });
+
+  function draw() {
+    pick.hidden = !holder._pick;
+    drawChips();
+    if (holder._pick && attDocs.files) drawPick();
+  }
+  wrap.append(el("div", { class: "att-row" }, title ? el("span", { class: "label", text: title }) : null, fromFolder, fromPc, input, sum), chips, pick);
+  draw();
+  return wrap;
+}
 
 $("thd-close").addEventListener("click", () => $("th-dlg").close());
 $("thd-send").addEventListener("click", async () => {
@@ -4739,11 +4809,11 @@ $("thd-send").addEventListener("click", async () => {
   const to = $("thd-to").value.trim();
   if (!body) return setStatus("thd-status", "Напишите текст ответа.", true);
   if (!addrList(to).length || !addrList(to).every(isEmail)) return setStatus("thd-status", "Проверьте адрес получателя.", true);
-  if (th.att.length > TH_ATT_MAX_FILES || thAttTotal() > TH_ATT_MAX_MB * 1024 * 1024)
-    return setStatus("thd-status", `Вложений слишком много: не больше ${TH_ATT_MAX_FILES} файлов и ${TH_ATT_MAX_MB} МБ в одном письме.`, true);
+  if (attTooMuch(th.att))
+    return setStatus("thd-status", `Вложений слишком много: не больше ${ATT_MAX_FILES} файлов и ${ATT_MAX_MB} МБ в одном письме.`, true);
   const key = th.key;
   $("thd-send").disabled = true;
-  setStatus("thd-status", th.att.length ? `Отправляю с вложениями (${fmtSize(thAttTotal())})…` : "Отправляю…");
+  setStatus("thd-status", th.att.length ? `Отправляю с вложениями (${fmtSize(attBytes(th.att))})…` : "Отправляю…");
   try {
     const t = currentTender();
     const form = new FormData();

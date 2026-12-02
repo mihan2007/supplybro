@@ -435,6 +435,7 @@ def send(*, owner: str, user: dict | None, client_id: str, base_id: str, record_
                            "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"))
         if L.get("with_requisites"):                 # реквизиты по шаблону письма (0.45.0, с 0.45.2 — у письма)
             attach.extend(extra_attachments or [])
+        attach.extend(L.get("_docs") or [])         # документы письма: ТЗ, чертежи (0.46.0)
         msg = mail.build_message(box_row, ", ".join(to), full_subject, body, attach, {"X-SupplyBro-Tag": tag})
         with db.connect() as con:
             con.execute("UPDATE mail_requests SET subject=?, tag=?, message_id=?, attachment=? WHERE id=?",

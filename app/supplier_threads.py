@@ -158,6 +158,22 @@ def _inbox_text(client, m: dict) -> str:
     return m.get("preview") or ""
 
 
+SKIP_SAVED = {"письмо.eml", "письмо.txt"}
+
+
+def _saved_files(client, m: dict) -> list[dict]:
+    """Вложения письма поставщика, сохранённые в папку конкурса (0.46.0): [{name, path}] — для ссылок «скачать»."""
+    if not (m.get("saved_dir") and m.get("folder") and client is not None):
+        return []
+    from .tenders import FolderError, folder_path
+    try:
+        d = folder_path(client, m["folder"]) / m["saved_dir"]
+        files = sorted(p for p in d.iterdir() if p.is_file() and p.name.lower() not in SKIP_SAVED)
+    except (FolderError, OSError):
+        return []
+    return [{"name": p.name, "path": f"{m['saved_dir']}/{p.name}"} for p in files]
+
+
 def messages(client, client_id: str, internal: str, key: str) -> dict:
     """Письма нити по времени: [{dir in|out, at, who, to, subject, text, attachments, status, error, kind}]."""
     reqs, inbox, done = _load(client_id, internal)
@@ -175,7 +191,8 @@ def messages(client, client_id: str, internal: str, key: str) -> dict:
                      "_seen": max(m["received_at"] or 0, m["created_at"] or 0),
                      "who": f"{m['from_name']} <{m['from_addr']}>" if m["from_name"] else m["from_addr"],
                      "to": "", "subject": m["subject"], "text": _inbox_text(client, m), "status": m["status"],
-                     "error": m["error"], "attachments": json.loads(m["attachments"] or "[]")})
+                     "error": m["error"], "attachments": json.loads(m["attachments"] or "[]"),
+                     "files": _saved_files(client, m), "saved_dir": m.get("saved_dir") or ""})
     msgs.sort(key=lambda x: (x.pop("_seen", None) or x["at"] or 0, x["dir"] == "in"))
     return {"thread": _summary(t, done), "messages": msgs}
 

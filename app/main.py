@@ -767,9 +767,16 @@ def api_requests_summary(client_id: str, internal: str = ""):
 
 @app.post("/api/clients/{client_id}/tenders/{record_id}/requests/send")
 async def api_requests_send(client_id: str, record_id: int, folder: str = "", entity: str = "",
-                            data: dict = Body(...)):
-    """Отправить выбранные письма с ящика сотрудника: {box_id, with_xlsx, letters: [{key, supplier_id,
-    supplier_name, to, subject, body, positions}]}. Позиции письма — только из спецификации конкурса."""
+                            data: str = Form(...), files: list[UploadFile] | None = File(None)):
+    """Отправить выбранные письма с ящика сотрудника. Форма (0.46.0): data — JSON {box_id, with_xlsx, letters:
+    [{key, supplier_id, supplier_name, to, subject, body, positions, docs: [пути папки конкурса], uploads: [№ файла
+    в files]}]}, files — файлы с компьютера. Позиции письма — только из спецификации конкурса."""
+    try:
+        data = json.loads(data)
+    except (ValueError, TypeError):
+        raise HTTPException(400, "данные писем не разобраны — обновите страницу") from None
+    if not isinstance(data, dict):
+        raise HTTPException(400, "данные писем не разобраны — обновите страницу")
     client = get_client(client_id)
     ctx = await _request_context(client, record_id)
     positions = supplier_requests.positions_from_rows(ctx["rows"])
@@ -783,10 +790,24 @@ async def api_requests_send(client_id: str, record_id: int, folder: str = "", en
     # Шаблоны (0.45.0; с 0.45.2 — у каждого письма свой): «приложить реквизиты» — карточка реквизитов юр. лица
     # (запрос счёта на оплату); галочки вложений — у письма (with_xlsx, with_requisites).
     extra = []
-    letters = list(data.get("letters") or [])
+    letters = [L for L in (data.get("letters") or []) if isinstance(L, dict)]
     for L in letters:
         if L.get("template_id") and not mail_templates.get(client.id, L.get("template_id")):
             raise HTTPException(400, "шаблон письма не найден — обновите страницу")
+    # Документы к письмам (0.46.0): ТЗ, чертежи из папки конкурса и файлы с компьютера — у каждого письма свои.
+    rels = [str(x) for L in letters for x in (L.get("docs") or [])]
+    by_path, ups = await _read_attachments(client, folder, rels, files)
+    for L in letters:
+        att = [by_path[str(r)] for r in dict.fromkeys(str(x) for x in (L.get("docs") or []))]
+        for i in L.get("uploads") or []:
+            if not isinstance(i, int) or not 0 <= i < len(ups):
+                raise HTTPException(400, "вложение письма не найдено — обновите страницу")
+            att.append(ups[i])
+        try:
+            supplier_threads.check_attachments(att)
+        except supplier_threads.ThreadError as exc:
+            raise HTTPException(400, f"{L.get('supplier_name') or 'другой адресат'}: {exc}") from None
+        L["_docs"] = att
     if any(L.get("with_requisites") for L in letters):
         path, who = mail_templates.requisites_file(client, _entity(client, entity) or None)
         if not path or not path.is_file():
@@ -831,24 +852,15 @@ async def api_requests_thread(client_id: str, record_id: int, key: str, folder: 
     return data
 
 
-@app.post("/api/clients/{client_id}/tenders/{record_id}/requests/reply")
-async def api_requests_reply(client_id: str, record_id: int, folder: str = "", key: str = Form(""),
-                             to: str = Form(""), body: str = Form(""), box_id: str = Form(""), paths: str = Form(""),
-                             files: list[UploadFile] | None = File(None)):
-    """Ответить поставщику (форма): key, to, body, box_id? — с ящика, с которого ушёл запрос. Вложения (0.46.0):
-    paths — JSON-список файлов папки конкурса (ТЗ, чертежи), files — файлы с компьютера."""
-    client = get_client(client_id)
-    internal = await _internal_of(client, record_id)
-    attach = []
-    try:
-        rels = [str(x) for x in json.loads(paths or "[]")]
-    except (ValueError, TypeError):
-        raise HTTPException(400, "список файлов папки конкурса не разобран") from None
-    limit = supplier_threads.ATTACH_MAX_MB * 1024 * 1024
+async def _read_attachments(client: Client, folder: str, rels: list[str], uploads) -> tuple[dict, list]:
+    """Вложения писем поставщикам (0.46.0): файлы папки конкурса (как «скачать файл»: внутри папки и с проверкой
+    раздела) и с компьютера. Возвращает ({путь: (имя, байты, mime)}, [(имя, байты, mime)] по порядку uploads)."""
+    limit = supplier_threads.ATTACH_MAX_MB * 1024 * 1024 * 3       # всего на запрос; на одно письмо — ATTACH_MAX_MB
     total = 0
+    by_path: dict = {}
     if rels:
         base = folder_path(client, folder)
-        for rel in rels:
+        for rel in dict.fromkeys(rels):
             blk = _file_block(rel)
             if blk and not access.block_on(blk):
                 raise HTTPException(403, f"«{fix_path(rel)}» — из раздела, выключенного для вашей учётной записи")
@@ -857,20 +869,43 @@ async def api_requests_reply(client_id: str, record_id: int, folder: str = "", k
                 raise HTTPException(400, f"файла «{fix_path(rel)}» нет в папке конкурса — обновите страницу")
             total += target.stat().st_size
             if total > limit:
-                break
+                raise HTTPException(400, "вложений слишком много — почта такие письма не примет; отправьте частями")
             name = fix_path(rel).split("/")[-1]
-            attach.append((name, target.read_bytes(), mimetypes.guess_type(name)[0] or "application/octet-stream"))
-    for up in files or []:
-        if total > limit:
-            break
+            by_path[rel] = (name, target.read_bytes(), mimetypes.guess_type(name)[0] or "application/octet-stream")
+    ups = []
+    for up in uploads or []:
         name = Path((up.filename or "").replace("\\", "/")).name or "файл"
         data = await up.read(limit - total + 1)
         total += len(data)
-        attach.append((name, data, up.content_type if "/" in (up.content_type or "") and up.content_type != "application/octet-stream"
-                       else mimetypes.guess_type(name)[0] or "application/octet-stream"))
-    if total > limit:
-        raise HTTPException(400, f"вложения больше {supplier_threads.ATTACH_MAX_MB} МБ — почта такое письмо не примет; "
-                                 "отправьте частями")
+        if total > limit:
+            raise HTTPException(400, "вложений слишком много — почта такие письма не примет; отправьте частями")
+        ctype = up.content_type or ""
+        ups.append((name, data, ctype if "/" in ctype and ctype != "application/octet-stream"
+                    else mimetypes.guess_type(name)[0] or "application/octet-stream"))
+    return by_path, ups
+
+
+def _json_list(text: str, what: str) -> list:
+    try:
+        v = json.loads(text or "[]")
+    except (ValueError, TypeError):
+        raise HTTPException(400, f"{what}: не разобрано") from None
+    if not isinstance(v, list):
+        raise HTTPException(400, f"{what}: ожидался список")
+    return v
+
+
+@app.post("/api/clients/{client_id}/tenders/{record_id}/requests/reply")
+async def api_requests_reply(client_id: str, record_id: int, folder: str = "", key: str = Form(""),
+                             to: str = Form(""), body: str = Form(""), box_id: str = Form(""), paths: str = Form(""),
+                             files: list[UploadFile] | None = File(None)):
+    """Ответить поставщику (форма): key, to, body, box_id? — с ящика, с которого ушёл запрос. Вложения (0.46.0):
+    paths — JSON-список файлов папки конкурса (ТЗ, чертежи), files — файлы с компьютера."""
+    client = get_client(client_id)
+    internal = await _internal_of(client, record_id)
+    rels = [str(x) for x in _json_list(paths, "список файлов папки конкурса")]
+    by_path, ups = await _read_attachments(client, folder, rels, files)
+    attach = [by_path[r] for r in dict.fromkeys(rels)] + ups
     res = await asyncio.to_thread(_thread_call, supplier_threads.reply, client, owner=mail.owner_key(),
                                   client_id=client.id, internal=internal, key=key, to=to, body=body,
                                   box_id=box_id or None, attachments=attach)
