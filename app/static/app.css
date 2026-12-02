@@ -687,6 +687,22 @@ main[data-tab="purchase"] > #offers { order: 2; }
 .th-reply textarea { width: 100%; box-sizing: border-box; font: inherit; }
 .th-to { display: flex; gap: 8px; align-items: center; }
 .th-to input { flex: 1; }
+.th-att { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.th-att-list { display: flex; gap: 6px; flex-wrap: wrap; }
+.th-att-list:empty { display: none; }
+.th-chip { display: inline-flex; gap: 6px; align-items: center; border: 1px solid var(--line); border-radius: 999px;
+  padding: 2px 4px 2px 10px; background: var(--chip); font-size: 13px; max-width: 100%; }
+.th-chip .nm { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 360px; }
+.th-chip button { border: 0; background: none; cursor: pointer; color: var(--muted); font: inherit; padding: 0 4px; }
+.th-chip button:hover { color: var(--bad); }
+.th-pick { border: 1px solid var(--line); border-radius: 8px; padding: 8px; display: grid; gap: 6px; }
+.th-pick-head { display: flex; gap: 8px; }
+.th-pick-head input { flex: 1; }
+.th-pick-list { max-height: 220px; overflow: auto; display: grid; gap: 2px; }
+.th-pick-list label { display: flex; gap: 8px; align-items: baseline; padding: 3px 4px; border-radius: 4px; cursor: pointer; font-size: 13px; }
+.th-pick-list label:hover { background: var(--row-alt); }
+.th-pick-list .nm { flex: 1; overflow-wrap: anywhere; }
+.th-pick-list .grp { font-size: 12px; color: var(--muted); margin-top: 6px; }
 .th-open { border: 0; background: none; padding: 0; cursor: pointer; font: inherit; color: var(--accent); }
 .pl-quiet { padding: 6px 2px 10px; line-height: 1.8; }
 /* Фильтр запросов по брендам (0.33.0) */

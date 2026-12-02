@@ -30,6 +30,8 @@ from . import db, mail, mail_inbox, supplier_requests
 MSK = timezone(timedelta(hours=3))
 MAX_BODY = 20000            # символов текста нашего ответа
 QUOTE_CHARS = 3000          # сколько текста письма поставщика цитировать в ответе
+ATTACH_MAX_FILES = 10       # вложений в ответе (0.46.0: поставщики просят ТЗ, чертежи, опросные листы)
+ATTACH_MAX_MB = 20          # всего, МБ: с кодировкой письма ~27 МБ — проходит Mail.ru / Яндекс / Gmail (25–30 МБ)
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS mail_thread_state (
@@ -194,9 +196,18 @@ def _quote(m: dict, text: str) -> str:
     return f"\n\n{_fmt(m['received_at'])}, {who} пишет:\n" + "\n".join("> " + line for line in text.splitlines())
 
 
+def check_attachments(attachments) -> None:
+    if len(attachments) > ATTACH_MAX_FILES:
+        raise ThreadError(f"вложений больше {ATTACH_MAX_FILES} — уберите лишние или отправьте вторым письмом")
+    total = sum(len(a[1]) for a in attachments)
+    if total > ATTACH_MAX_MB * 1024 * 1024:
+        raise ThreadError(f"вложения весят {total / 1024 / 1024:.1f} МБ — почта примет не больше {ATTACH_MAX_MB} МБ "
+                          "в одном письме; отправьте частями или ссылкой")
+
+
 def reply(client, *, owner: str, client_id: str, internal: str, key: str, to: str, body: str,
-          box_id: int | None = None) -> dict:
-    """Ответить поставщику в нити. Возвращает {ok, error, id, sent_copy}."""
+          box_id: int | None = None, attachments: list[tuple[str, bytes, str]] = ()) -> dict:
+    """Ответить поставщику в нити. attachments — [(имя, байты, mime)] (0.46.0). Возвращает {ok, error, id, sent_copy}."""
     reqs, inbox, _ = _load(client_id, internal)
     t = _group(reqs, inbox).get(key)
     if not t:
@@ -206,6 +217,8 @@ def reply(client, *, owner: str, client_id: str, internal: str, key: str, to: st
         raise ThreadError("пустой ответ")
     if len(body) > MAX_BODY:
         raise ThreadError(f"ответ длиннее {MAX_BODY} символов")
+    attachments = list(attachments or [])
+    check_attachments(attachments)
     addrs = supplier_requests.parse_addresses(to)
     if not addrs:
         raise ThreadError("не указан адрес")
@@ -246,14 +259,15 @@ def reply(client, *, owner: str, client_id: str, internal: str, key: str, to: st
     with db.connect() as con:
         cur = con.execute(
             "INSERT INTO mail_requests (client_id, base_id, record_id, internal, folder, supplier_id, supplier_name, "
-            "to_addr, mailbox_id, mailbox_address, owner, subject, body, positions, created_at, kind, reply_to, tag) "
-            "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            "to_addr, mailbox_id, mailbox_address, owner, subject, body, positions, created_at, kind, reply_to, tag, "
+            "attachment) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
             (client_id, src.get("base_id") or "", src.get("record_id"), internal,
              src.get("folder") or (last_in or {}).get("folder") or "", src.get("supplier_id") or "",
              src.get("supplier_name") or (last_in or {}).get("from_name") or "", ", ".join(addrs), box_id,
-             box["address"], owner, subject, full, src.get("positions") or "[]", time.time(), "reply", in_reply, tag))
+             box["address"], owner, subject, full, src.get("positions") or "[]", time.time(), "reply", in_reply, tag,
+             ", ".join(a[0] for a in attachments)))
         rid = cur.lastrowid
-    msg = mail.build_message(box, ", ".join(addrs), subject, full, (), headers)
+    msg = mail.build_message(box, ", ".join(addrs), subject, full, attachments, headers)
     with db.connect() as con:
         con.execute("UPDATE mail_requests SET message_id=? WHERE id=?", (msg["Message-ID"], rid))
     r = mail.send_many(owner, box_id, [msg])[0]

@@ -12,12 +12,14 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import json
+import mimetypes
 import os
 import re
 import time
 from pathlib import Path
 
-from fastapi import Body, FastAPI, File, HTTPException, UploadFile
+from fastapi import Body, FastAPI, File, Form, HTTPException, UploadFile
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, PlainTextResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
@@ -830,14 +832,48 @@ async def api_requests_thread(client_id: str, record_id: int, key: str, folder: 
 
 
 @app.post("/api/clients/{client_id}/tenders/{record_id}/requests/reply")
-async def api_requests_reply(client_id: str, record_id: int, folder: str = "", data: dict = Body(...)):
-    """Ответить поставщику: {key, to, body, box_id?} — с ящика, с которого ушёл запрос."""
+async def api_requests_reply(client_id: str, record_id: int, folder: str = "", key: str = Form(""),
+                             to: str = Form(""), body: str = Form(""), box_id: str = Form(""), paths: str = Form(""),
+                             files: list[UploadFile] | None = File(None)):
+    """Ответить поставщику (форма): key, to, body, box_id? — с ящика, с которого ушёл запрос. Вложения (0.46.0):
+    paths — JSON-список файлов папки конкурса (ТЗ, чертежи), files — файлы с компьютера."""
     client = get_client(client_id)
     internal = await _internal_of(client, record_id)
-    key = str(data.get("key") or "")
+    attach = []
+    try:
+        rels = [str(x) for x in json.loads(paths or "[]")]
+    except (ValueError, TypeError):
+        raise HTTPException(400, "список файлов папки конкурса не разобран") from None
+    limit = supplier_threads.ATTACH_MAX_MB * 1024 * 1024
+    total = 0
+    if rels:
+        base = folder_path(client, folder)
+        for rel in rels:
+            blk = _file_block(rel)
+            if blk and not access.block_on(blk):
+                raise HTTPException(403, f"«{fix_path(rel)}» — из раздела, выключенного для вашей учётной записи")
+            target = inside(base, rel)
+            if not target.is_file():
+                raise HTTPException(400, f"файла «{fix_path(rel)}» нет в папке конкурса — обновите страницу")
+            total += target.stat().st_size
+            if total > limit:
+                break
+            name = fix_path(rel).split("/")[-1]
+            attach.append((name, target.read_bytes(), mimetypes.guess_type(name)[0] or "application/octet-stream"))
+    for up in files or []:
+        if total > limit:
+            break
+        name = Path((up.filename or "").replace("\\", "/")).name or "файл"
+        data = await up.read(limit - total + 1)
+        total += len(data)
+        attach.append((name, data, up.content_type if "/" in (up.content_type or "") and up.content_type != "application/octet-stream"
+                       else mimetypes.guess_type(name)[0] or "application/octet-stream"))
+    if total > limit:
+        raise HTTPException(400, f"вложения больше {supplier_threads.ATTACH_MAX_MB} МБ — почта такое письмо не примет; "
+                                 "отправьте частями")
     res = await asyncio.to_thread(_thread_call, supplier_threads.reply, client, owner=mail.owner_key(),
-                                  client_id=client.id, internal=internal, key=key, to=str(data.get("to") or ""),
-                                  body=str(data.get("body") or ""), box_id=data.get("box_id"))
+                                  client_id=client.id, internal=internal, key=key, to=to, body=body,
+                                  box_id=box_id or None, attachments=attach)
     if not res["ok"]:
         raise HTTPException(400, "не отправлено: " + res["error"])
     return {**res, **_thread_call(supplier_threads.messages, client, client.id, internal, key),

@@ -4546,7 +4546,7 @@ function renderRqBrands() {
 // письма по времени (наши справа), ответ с того ящика, с которого ушёл запрос, «Ответ не нужен».
 
 const TH_SHOW = 8;
-const th = { key: null, d: null, showAll: false };
+const th = { key: null, d: null, showAll: false, att: [], docs: null };
 
 function thKeyOfRequest(j) {
   if (j.supplier_id) return "s" + j.supplier_id;
@@ -4593,6 +4593,7 @@ function renderThreads() {
 async function openThread(key) {
   th.key = key;
   th.d = null;
+  th.docs = null;
   $("thd-title").textContent = (thFind(key) || {}).supplier_name || "Переписка";
   $("thd-info").textContent = "Загружаю письма…";
   $("thd-reply").hidden = true;
@@ -4643,6 +4644,9 @@ function renderThread(fresh) {
     const lastIn = d.messages.filter((m) => m.dir === "in").pop();
     $("thd-text").value = "";
     $("thd-to").value = (lastIn && lastIn.addr) || t.to || "";
+    th.att = [];
+    $("thd-pick").hidden = true;
+    renderThAtt();
   }
   $("thd-from").textContent = mine ? `уйдёт с ящика ${mine.address}, ответом на письмо поставщика`
     : `запрос ушёл с ящика ${t.mailbox_address || "другого сотрудника"}${t.owner ? " (" + t.owner + ")" : ""} — ответить отсюда может только его владелец`;
@@ -4650,18 +4654,105 @@ function renderThread(fresh) {
   $("thd-done").hidden = !t.waiting;
 }
 
+// Вложения в ответ (0.46.0): поставщики просят ТЗ, чертежи, опросные листы — файлы из папки конкурса или с компьютера.
+const TH_ATT_MAX_MB = 20;
+const TH_ATT_MAX_FILES = 10;
+function thAttTotal() { return th.att.reduce((n, a) => n + (a.size || 0), 0); }
+function renderThAtt() {
+  replaceSafe($("thd-att-list"), ...th.att.map((a, i) => {
+    const x = el("button", { type: "button", title: "Убрать из письма", text: "✕" });
+    x.addEventListener("click", () => { th.att.splice(i, 1); renderThAtt(); renderThPick(); });
+    return el("span", { class: "th-chip", title: a.src === "folder" ? "Из папки конкурса: " + a.path : "С компьютера" },
+      el("span", { class: "nm", text: (a.src === "folder" ? "📁 " : "💻 ") + a.name }),
+      el("span", { class: "muted", text: fmtSize(a.size || 0) }), x);
+  }));
+  const total = thAttTotal();
+  const over = total > TH_ATT_MAX_MB * 1024 * 1024 || th.att.length > TH_ATT_MAX_FILES;
+  $("thd-att-sum").textContent = th.att.length
+    ? `вложений: ${th.att.length} · ${fmtSize(total)}` + (over ? ` — больше ${TH_ATT_MAX_MB} МБ / ${TH_ATT_MAX_FILES} файлов почта не примет` : "")
+    : "";
+  $("thd-att-sum").classList.toggle("warn-text", over);
+}
+function thDocGroup(path) {
+  const top = path.split("/")[0] || "";
+  return path.includes("/") ? top : "Папка конкурса";
+}
+function renderThPick() {
+  if (!th.docs) return;
+  const q = $("thd-pick-q").value.trim().toLowerCase();
+  const files = th.docs.filter((f) => !q || f.name.toLowerCase().includes(q));
+  if (!files.length) {
+    replaceSafe($("thd-pick-list"), el("div", { class: "muted small", text: th.docs.length ? "Ничего не нашлось." : "В папке конкурса нет файлов." }));
+    return;
+  }
+  const nodes = [];
+  let grp = null;
+  for (const f of files) {
+    const g = thDocGroup(f.name);
+    if (g !== grp) { grp = g; nodes.push(el("div", { class: "grp", text: g })); }
+    const on = th.att.some((a) => a.src === "folder" && a.path === f.path);
+    const cb = el("input", { type: "checkbox" });
+    cb.checked = on;
+    cb.addEventListener("change", () => {
+      if (cb.checked) th.att.push({ src: "folder", path: f.path, name: f.name.split("/").pop(), size: f.size });
+      else th.att = th.att.filter((a) => !(a.src === "folder" && a.path === f.path));
+      renderThAtt();
+    });
+    nodes.push(el("label", {}, cb, el("span", { class: "nm", text: f.name.split("/").pop() }),
+      el("span", { class: "muted small", text: fmtSize(f.size) })));
+  }
+  replaceSafe($("thd-pick-list"), ...nodes);
+}
+$("thd-att-folder").addEventListener("click", async () => {
+  const box = $("thd-pick");
+  if (!box.hidden) { box.hidden = true; return; }
+  const t = currentTender();
+  if (!t || !t.folder) return setStatus("thd-status", "У конкурса нет папки с документами — приложите файл с компьютера.", true);
+  box.hidden = false;
+  if (!th.docs) {
+    replaceSafe($("thd-pick-list"), el("div", { class: "muted small", text: "Загружаю список файлов…" }));
+    try {
+      const d = await api(clientPath("/docs"), { folder: t.folder });
+      // Сначала «Конкурсная документация» и «Разъяснения», архивы в конце — ТЗ обычно там.
+      const rank = (f) => (/^конкурсная/i.test(f.name) ? 0 : /^разъяснен/i.test(f.name) ? 1 : 2) + (f.kind === "archive" ? 3 : 0);
+      th.docs = (d.files || []).slice().sort((a, b) => rank(a) - rank(b) || a.name.localeCompare(b.name, "ru"));
+    } catch (err) {
+      replaceSafe($("thd-pick-list"), el("div", { class: "small warn-text", text: "Не загрузился список: " + err.message }));
+      return;
+    }
+  }
+  renderThPick();
+  $("thd-pick-q").focus();
+});
+$("thd-pick-q").addEventListener("input", renderThPick);
+$("thd-pick-close").addEventListener("click", () => { $("thd-pick").hidden = true; });
+$("thd-att-pc").addEventListener("click", () => $("thd-att-input").click());
+$("thd-att-input").addEventListener("change", () => {
+  for (const f of $("thd-att-input").files) th.att.push({ src: "pc", file: f, name: f.name, size: f.size });
+  $("thd-att-input").value = "";
+  renderThAtt();
+});
+
 $("thd-close").addEventListener("click", () => $("th-dlg").close());
 $("thd-send").addEventListener("click", async () => {
   const body = $("thd-text").value.trim();
   const to = $("thd-to").value.trim();
   if (!body) return setStatus("thd-status", "Напишите текст ответа.", true);
   if (!addrList(to).length || !addrList(to).every(isEmail)) return setStatus("thd-status", "Проверьте адрес получателя.", true);
+  if (th.att.length > TH_ATT_MAX_FILES || thAttTotal() > TH_ATT_MAX_MB * 1024 * 1024)
+    return setStatus("thd-status", `Вложений слишком много: не больше ${TH_ATT_MAX_FILES} файлов и ${TH_ATT_MAX_MB} МБ в одном письме.`, true);
   const key = th.key;
   $("thd-send").disabled = true;
-  setStatus("thd-status", "Отправляю…");
+  setStatus("thd-status", th.att.length ? `Отправляю с вложениями (${fmtSize(thAttTotal())})…` : "Отправляю…");
   try {
     const t = currentTender();
-    const r = await api(clientPath(`/tenders/${state.tender}/requests/reply`), { folder: (t && t.folder) || "" }, jsonPost({ key, to, body }));
+    const form = new FormData();
+    form.append("key", key);
+    form.append("to", to);
+    form.append("body", body);
+    form.append("paths", JSON.stringify(th.att.filter((a) => a.src === "folder").map((a) => a.path)));
+    for (const a of th.att) if (a.src === "pc") form.append("files", a.file, a.name);
+    const r = await api(clientPath(`/tenders/${state.tender}/requests/reply`), { folder: (t && t.folder) || "" }, { method: "POST", body: form });
     if (rq.d) rq.d.threads = r.threads;
     if (th.key === key) {
       th.d = { thread: r.thread, messages: r.messages, boxes: th.d.boxes };

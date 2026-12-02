@@ -51,6 +51,10 @@
   в «Ответах поставщиков», журнале и `wbDetail`. 0.32.1: письма без найденных цен в «Документах поставщиков» —
   строкой «Письма без цен» со ссылками на переписку (`plQuiet` / `quietMailRow`); картинки в тексте письма до 40 КБ
   (`mail_inbox.INLINE_IMAGE_KB`) в разбор не идут.
+- Вложения в ответе (0.46.0): «📎 Из папки конкурса» (`/docs`, `renderThPick`) и «📎 С компьютера» → `th.att`
+  (`renderThAtt`); отправка — форма на `/requests/reply` (`paths` JSON + `files`), сервер читает файлы папки через
+  `inside` / `_file_block`; лимит `supplier_threads.ATTACH_MAX_FILES` / `ATTACH_MAX_MB` (10 файлов, 20 МБ),
+  имена — в `mail_requests.attachment`.
 
 ## Шаблоны и фильтр по брендам
 

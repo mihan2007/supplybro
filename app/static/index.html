@@ -558,6 +558,20 @@
     <div class="th-msgs" id="thd-msgs"></div>
     <div class="th-reply need-purchase" id="thd-reply">
       <textarea id="thd-text" rows="4" placeholder="Ответ поставщику: уточнения, ответы на вопросы, просьба назвать цену…"></textarea>
+      <div class="th-att">
+        <button class="btn ghost small" id="thd-att-folder" type="button" title="ТЗ, чертежи, опросные листы — из документов конкурса">📎 Из папки конкурса</button>
+        <button class="btn ghost small" id="thd-att-pc" type="button">📎 С компьютера</button>
+        <input type="file" id="thd-att-input" multiple hidden>
+        <span class="muted small" id="thd-att-sum"></span>
+      </div>
+      <div class="th-att-list" id="thd-att-list"></div>
+      <div class="th-pick" id="thd-pick" hidden>
+        <div class="th-pick-head">
+          <input type="search" id="thd-pick-q" placeholder="Найти файл: ТЗ, техническое задание, чертёж…">
+          <button class="btn ghost small" id="thd-pick-close" type="button">Готово</button>
+        </div>
+        <div class="th-pick-list" id="thd-pick-list"></div>
+      </div>
       <div class="th-to"><span class="label">Кому</span><input id="thd-to" type="text"></div>
       <div class="mf-actions">
         <button class="btn primary small" id="thd-send" type="button">Отправить</button>
