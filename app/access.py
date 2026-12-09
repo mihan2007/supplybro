@@ -239,6 +239,16 @@ class LoginMiddleware:
             return await JSONResponse({"detail": "не найдено"}, status_code=404)(scope, receive, send)
         if is_open(path):
             return await self.app(scope, receive, send)
+        if path.startswith("/api/bot/"):
+            # Агент Тим (0.48.0, app/bot_api.py): вход не по cookie, а по ключу в заголовке Authorization; работает от
+            # служебной учётной записи «tim-bot» (роль «Закупщик», все клиенты). Адреса /api/bot/ ничего не меняют.
+            from . import bot_api
+            if not bot_api.key_ok(request.headers.get("authorization")):
+                return await JSONResponse({"detail": "нужен ключ Тима"}, status_code=401)(scope, receive, send)
+            if method not in ("GET", "POST"):
+                return await JSONResponse({"detail": "не найдено"}, status_code=404)(scope, receive, send)
+            await self._run(bot_api.BOT_USER, scope, receive, send)
+            return
 
         user = user_from_request(request)
         if not user and path == "/" and not request.url.query:

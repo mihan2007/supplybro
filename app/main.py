@@ -83,6 +83,9 @@ if access.LOGIN_REQUIRED:
     from . import auth
     auth.init()
     app.add_middleware(access.LoginMiddleware)
+# Вход для агента Тима (0.48.0, app/bot_api.py): /api/bot/... — только чтение, по ключу из secrets/ (BOT_API_KEY_FILE).
+from . import bot_api
+app.include_router(bot_api.router)
 # Заголовки безопасности — у всех ответов, и у отказов проходной (добавлена последней — значит, снаружи), 0.16.0.
 app.add_middleware(access.SecurityHeaders)
 

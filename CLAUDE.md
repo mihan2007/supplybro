@@ -40,6 +40,7 @@
 | Анализ ИИ, изменения | `app/analysis/` | `docs/analysis.md` |
 | Промты клиентов | `app/prompt_store.py` | `docs/prompts.md` |
 | Чат | `app/chat.py` | `docs/chat.md` |
+| Вход для агента Тима (Telegram) | `app/bot_api.py` | `docs/bot.md` |
 | Поиск цен, «Все цены» | `app/prices/`, `app/price_summary.py` | `docs/prices.md` |
 | Прайсы, предложения, поставщики | `app/pricelists.py`, `offers.py`, `supplier_brands.py`, `supplier_base.py` | `docs/purchase.md` |
 | Почта поставщикам | `app/mail.py`, `mail_inbox.py`, `mail_templates.py`, `supplier_requests.py`, `supplier_threads.py` | `docs/mail.md` |

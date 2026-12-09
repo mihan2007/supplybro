@@ -63,6 +63,8 @@ services:
       YANDEX_KEY_FILE_IN_CONTAINER: /run/secrets/yandex
       # Ключ шифрования паролей почтовых ящиков (0.27.0): файл в secrets/, отдельно от базы с паролями (DATA_DIR).
       MAIL_KEY_FILE_IN_CONTAINER: /run/secrets/mail_key
+      # Ключ агента Тима для адресов /api/bot/ (0.48.0; создаёт run.sh). Тот же ключ — в настройках Тима.
+      BOT_API_KEY_FILE_IN_CONTAINER: /run/secrets/bot_api_key
       # Ответы поставщиков (0.28.0): как часто обработчик проверяет почтовые ящики, минут.
       MAIL_POLL_MINUTES: ${MAIL_POLL_MINUTES:-5}
       PRICES_SEARCH: ${PRICES_SEARCH:-deepseek}
@@ -133,6 +135,13 @@ services:
         read_only: true
         bind:
           create_host_path: false
+      # Ключ агента Тима (0.48.0; создаёт run.sh).
+      - type: bind
+        source: "${BOT_API_KEY_FILE:?Укажите BOT_API_KEY_FILE в файле .env}"
+        target: /run/secrets/bot_api_key
+        read_only: true
+        bind:
+          create_host_path: false
     restart: unless-stopped
 
   # Обработчик задач: подготовка документов (распаковка, конвертация, текст, распознавание),
@@ -180,6 +189,13 @@ services:
       - type: bind
         source: "${MAIL_KEY_FILE:?Укажите MAIL_KEY_FILE в файле .env}"
         target: /run/secrets/mail_key
+        read_only: true
+        bind:
+          create_host_path: false
+      # Ключ агента Тима (0.48.0; создаёт run.sh).
+      - type: bind
+        source: "${BOT_API_KEY_FILE:?Укажите BOT_API_KEY_FILE в файле .env}"
+        target: /run/secrets/bot_api_key
         read_only: true
         bind:
           create_host_path: false

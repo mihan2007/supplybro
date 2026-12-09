@@ -120,6 +120,20 @@ fi
 chown 1000:1000 "$MAIL_KEY_FILE" 2>/dev/null || true
 chmod 600 "$MAIL_KEY_FILE" 2>/dev/null || true
 
+# 3а-4. Ключ агента Тима для адресов /api/bot/ (0.48.0). Нет — создаём (случайная строка). Сам ключ не выводится;
+#       посмотреть его на сервере, чтобы вписать в настройки Тима: cat /opt/supplybro/secrets/bot_api_key.txt
+if [ -z "${BOT_API_KEY_FILE:-}" ]; then
+  echo "В .env не указан BOT_API_KEY_FILE" >&2
+  exit 1
+fi
+if [ ! -s "$BOT_API_KEY_FILE" ]; then
+  mkdir -p "$(dirname "$BOT_API_KEY_FILE")"
+  ( umask 077; head -c 32 /dev/urandom | base64 | tr '+/' '-_' | tr -d '=\n' > "$BOT_API_KEY_FILE" )
+  echo "Создан ключ агента Тима: $BOT_API_KEY_FILE (тот же ключ нужно вписать в настройки Тима)."
+fi
+chown 1000:1000 "$BOT_API_KEY_FILE" 2>/dev/null || true
+chmod 600 "$BOT_API_KEY_FILE" 2>/dev/null || true
+
 # Прокси и зеркало пакетов для сборки «коробок» (сайта и Dropbox).
 #    Прокси передаётся в обоих написаниях: apt читает строчные http_proxy/https_proxy, pip — любые.
 BUILD_ARGS=(
