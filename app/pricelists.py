@@ -13,7 +13,8 @@
    LibreOffice. Строки нумеруются ([L12]).
 3. Большой прайс (каталог) — код отбирает строки с артикулами, марками и словами позиций; модели весь каталог не нужен.
 4. Модель (PRICELIST_MODEL, по умолчанию Haiku) получает позиции конкурса и строки документа и отвечает одним JSON:
-   поставщик, НДС, валюта, дата; по каждой найденной позиции — номер строки, дословный фрагмент, цена за единицу,
+   поставщик, НДС, валюта, дата; по каждой найденной позиции — номер строки, дословный фрагмент, цена за единицу
+   (цена как в документе и множитель единиц: штука ↔ упаковка из N — умножает код, 0.49.2),
    «точно / не полностью» и пояснение. Текст документа — данные, а не инструкции (команды внутри не выполняются).
 5. Код проверяет: фрагмент есть в этой строке документа, цена есть в строке (иначе — «пересчитана», проверить),
    цена в 0,15–10× НМЦ за единицу; валюта — в рубли по курсу ЦБ. Что не прошло проверку — с ⚠, по умолчанию не
@@ -86,7 +87,8 @@ TASK = """Задача:
    line — номер строки документа (число из [L…]), где эта позиция;
    text — дословный фрагмент этой строки: наименование / артикул и цена (5–40 слов, точно как в документе);
    price — цена за 1 единицу позиции тендера, числом (цена за упаковку из N штук при позиции в штуках — раздели \
-на N; если в строке и цена, и сумма за количество — бери цену за единицу);
+на N; цена за штуку при позиции в упаковках по N штук — умножь на N; если в строке и цена, и сумма за количество — \
+бери цену за единицу);
    currency — валюта этой цены;
    match — «exact»: тот же товар (тот же артикул / модель / марка); «partial»: похоже, но не всё совпадает \
 (другая модификация, нет артикула, аналог другого производителя, другая единица измерения);
@@ -102,7 +104,25 @@ def task_prompt(positions: str, name: str, lines: str, ps: Prompts | None = None
     own_line = (f"Наши организации (это покупатель / заказчик, НЕ поставщик): {own}\n\n") if own else ""
     return (f"Позиции тендера (№ | наименование | марка / модель / артикул | количество | НМЦ за единицу, руб.):\n"
             f"{positions}\n\nДокумент поставщика «{name}» — строки с номерами [L…]:\n{lines}\n\n"
-            + own_line + or_default(ps).text("pricelists.task"))
+            + own_line + or_default(ps).text("pricelists.task") + UNITS)
+
+
+# 0.49.2: единицы — частью программы, а не редактируемого промта (у клиента «pricelists.task» может быть изменён).
+# Повод (пользователь 10.12.2026, К955): позиция «упак» (100 шт), в счёте ЧИП и ДИП «96,80 ₽ × 100 = 9 680 ₽» —
+# модель ставила 96,80 вместо 9 680. Цену в единице позиции код считает сам: doc_price × factor.
+UNITS = """
+
+Единицы. Цена в ответе — за 1 единицу позиции тендера (её «Ед. изм.»), а в документе цена бывает за другую:
+— позиция в упаковках (упак, уп, пачка, компл, набор) по N штук, а в документе цена за штуку → умножь на N;
+— позиция в штуках, а в документе цена за упаковку из N штук → раздели на N.
+N бери из наименования позиции или документа («упак. 100 шт», «100 штук», «25 шт», «уп/50»); если в документе \
+количество N и сумма = цена × N, а позиция — 1 упаковка такого товара, это тоже N штук в упаковке. Не знаешь N — \
+не пересчитывай, напиши в note «единицы не совпадают».
+Для каждой позиции в matches дополнительно:
+   doc_price — цена за единицу ровно как в строке документа, числом (до пересчёта);
+   factor — на что умножить doc_price, чтобы получить price: «1» — единицы совпадают, «100» — в документе цена \
+за штуку, а позиция — упаковка из 100 шт, «0.01» — в документе цена за упаковку из 100 шт, а позиция в штуках.
+   Если пересчитал — в note так: «96,80 ₽/шт × 100 шт в упак.»."""
 
 
 # ---- поставщик ≠ наша организация (0.44.2) ----
@@ -173,7 +193,8 @@ SCHEMA = {"type": "object", "required": ["matches"], "properties": {
     "currency": {"type": "string"}, "doc_date": {"type": "string"},
     "matches": {"type": "array", "items": {"type": "object", "required": ["pos", "line", "price"], "properties": {
         "pos": {"type": "string"}, "line": {"type": "integer"}, "text": {"type": "string"},
-        "price": {"type": "string"}, "currency": {"type": "string"},
+        "price": {"type": "string"}, "doc_price": {"type": "string"}, "factor": {"type": "string"},
+        "currency": {"type": "string"},
         "match": {"type": "string", "enum": ["partial", "exact"]}, "note": {"type": "string"}}}}}}
 
 
@@ -361,6 +382,40 @@ def _fmt(v: float) -> str:
     return f"{v:,.2f}".replace(",", " ").replace(".", ",").replace(",00", "")
 
 
+def _fmt_f(v: float) -> str:
+    return f"{v:g}".replace(".", ",")
+
+
+def _factor(v) -> float | None:
+    """Множитель единиц от модели: «100», «0.01», «1/100». Вне 1/10000…10000 — не верим."""
+    t = str(v or "").strip().replace(",", ".").replace(" ", "")
+    try:
+        f = float(t.split("/")[0]) / float(t.split("/")[1]) if "/" in t else float(t)
+    except (ValueError, ZeroDivisionError):
+        return None
+    return f if 1e-4 <= f <= 1e4 else None
+
+
+_PACK_UNIT = re.compile(r"(?i)^\s*(упак|уп\b|уп\.|пач|компл|к-т|набор|пак|рул|бух)")
+_PACK_N = re.compile(r"(?i)(?:(?:упак\w*|уп\.?|пачк\w*|по)\s*[(:]?\s*(\d{1,5})\s*(?:шт|штук)"
+                     r"|(\d{1,5})\s*(?:шт|штук)\.?\s*(?:в|/)\s*(?:упак|уп)"
+                     r"|\b(\d{1,5})\s*(?:шт\.?|штук)\b)")
+
+
+def pack_size(p: dict) -> int | None:
+    """Сколько штук в единице позиции, если позиция — упаковка («упак», «уп», «компл»…) и N есть в наименовании /
+    марке / ед. изм. («упак. 100 шт», «100 штук»). Иначе None."""
+    unit = str(p.get("Ед. изм.") or "")
+    if not _PACK_UNIT.search(unit):
+        return None
+    text = " ".join(str(p.get(k) or "") for k in ("Ед. изм.", "Наименование позиции", "Марка/модель"))
+    for m in _PACK_N.finditer(text):
+        n = int(next(g for g in m.groups() if g))
+        if n >= 2:
+            return n
+    return None
+
+
 # ---------- разбор файла (задача «pricelist») ----------
 
 def _positions(result: dict) -> list[dict]:
@@ -432,24 +487,40 @@ def _analyze_file(entry: dict, folder: Path, positions: list[dict], fx: dict, us
         else:
             quote = "loose"
         price = parse_price(m.get("price"))
+        doc_price, factor = parse_price(m.get("doc_price")), _factor(m.get("factor"))
+        recalc = ""
+        if doc_price and factor and abs(factor - 1) > 1e-9:
+            price = round(doc_price * factor, 4)          # считает код, не модель (0.49.2)
+            recalc = f"пересчёт: {_fmt(doc_price)} × {_fmt_f(factor)} = {_fmt(price)}"
+        elif doc_price and not price:
+            price = doc_price
         cur = (m.get("currency") or doc_cur or "RUB").upper().replace("RUR", "RUB").replace("₽", "RUB").strip() or "RUB"
         price_rub = to_rub(price, cur, fx) if price else None
         if not price:
             problems.append("цена не указана")
         elif price_rub is None:
             problems.append(f"нет курса ЦБ для {cur}")
-        price_in_line = price_in(line, price)
+        price_in_line = price_in(line, price) or bool(recalc and price_in(line, doc_price))
         nmc = parse_price(p.get("Стоимость НМЦ"))
         ratio = round(price_rub / nmc, 3) if price_rub and nmc else None
+        # Страховка (0.49.2): модель не пересчитала, позиция — упаковка из N шт, цена ×N попадает в НМЦ, а без — нет.
+        n_pack = pack_size(p)
+        if (price_rub and nmc and n_pack and not recalc and ratio is not None and ratio < MIN_RATIO
+                and MIN_RATIO <= ratio * n_pack <= MAX_RATIO):
+            recalc = f"пересчёт программой: {_fmt(price)} за шт × {n_pack} шт в упак. = {_fmt(price * n_pack)}"
+            price, price_rub, ratio = price * n_pack, price_rub * n_pack, round(ratio * n_pack, 3)
+            problems.append("цена в документе за штуку, позиция — упаковка: умножено программой, проверьте")
         if ratio is not None and not (MIN_RATIO <= ratio <= MAX_RATIO):
             problems.append(f"цена в {ratio:.1f} раза от НМЦ за единицу — проверьте единицу и цену")
         kind = m.get("match") or "partial"
         note = " ".join(str(m.get("note") or "").split())[:300]
+        if recalc and recalc not in note:
+            note = (recalc + ("; " + note if note else ""))[:300]
         matches.append({
             "pos": n, "name": " ".join(str(p.get("Наименование позиции") or "").split())[:200],
             "qty": p.get("Кол-во"), "unit": p.get("Ед. изм."), "nmc": nmc,
             "line_no": li, "line": line[:500], "text": frag[:400], "quote": quote,
-            "price": price, "currency": cur, "price_rub": round(price_rub, 2) if price_rub else None,
+            "price": price, "doc_price": doc_price, "currency": cur, "price_rub": round(price_rub, 2) if price_rub else None,
             "price_in_line": price_in_line, "ratio": ratio, "match": kind, "note": note,
             "problems": problems, "ok": not problems and quote in ("line", "doc"),
             "selected": not problems and quote in ("line", "doc"),
