@@ -895,3 +895,22 @@ body.no-purchase .of-drop { display: none; }
 .rq-tplline select { flex: 1 1 auto; min-width: 0; }
 .rq-tplline .btn { white-space: nowrap; }
 .rq-tplflags { display: flex; gap: 14px; flex-wrap: wrap; }
+
+/* «Предложения поставщиков» — вид «По ценам» (0.49.0) */
+.of-view { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.of-supall { display: inline-flex; align-items: center; gap: 4px; margin-left: 6px; }
+.of-byprice .of-pcol { min-width: 115px; }
+.of-byprice .of-cell { min-width: 115px; }
+.of-supline { margin-top: 4px; }
+.of-supname { font-weight: 600; word-break: break-word; }
+.of-reveal { background: none; border: 0; padding: 0; color: var(--accent); cursor: pointer; font: inherit; font-size: 12px; text-align: left; }
+.of-reveal:hover { text-decoration: underline; }
+.of-conf { min-width: 160px; background: color-mix(in srgb, var(--accent) 6%, var(--panel)); }
+.of-conf.ok { background: color-mix(in srgb, var(--ok) 16%, var(--panel)); }
+.of-conf-line { display: inline-flex; align-items: center; gap: 6px; cursor: pointer; }
+.of-conf-line input { width: 16px; height: 16px; }
+
+/* Письмо: поиск и выбор позиций (0.49.1) */
+.rq-pos-sel { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin: 4px 0 6px; }
+.rq-pos-sel .rq-pos-q { flex: 1 1 260px; max-width: 420px; }
+.rq-pos[hidden] { display: none !important; }

@@ -189,6 +189,8 @@ def build(folder: Path, positions: list[dict]) -> dict:
                 "selected": o["selected"] if "selected" in o else bool(m.get("selected")),
                 "written": n in written, "write_status": w.get("status") if n in (w.get("positions") or []) else "",
                 "manual": e.get("kind") == "manual",
+                "confirmed": bool(o.get("confirmed")), "confirmed_by": o.get("confirmed_by"),
+                "confirmed_at": o.get("confirmed_at"),
             })
     # Правки позиции на сайте (0.42.0): бренд и страна, пока не записаны в NocoDB, — поверх данных позиции, с пометкой.
     for n, ed in (state.get("positions") or {}).items():
@@ -257,6 +259,21 @@ def select(folder: Path, cells: list[dict], by: str) -> int:
             data["cells"].setdefault(k, {})["selected"] = bool(c.get("selected"))
         return len(cells)
     return update(folder, fn, by, f"выбор к записи: {len(cells)}")
+
+
+def confirm(folder: Path, file_id: str, pos: str, confirmed: bool, by: str) -> None:
+    """«Подтверждено» (0.49.0, Светлана 10.12.2026: «лучшая подтверждённая цена с возможностью отметить галочкой»):
+    пометка на сайте, что поставщик подтвердил цену. На запись в NocoDB не влияет — там по-прежнему отметка ☑."""
+    m = _match(folder, file_id, pos)
+
+    def fn(data):
+        c = data["cells"].setdefault(cell_key(file_id, pos), {})
+        if confirmed:
+            c.update(confirmed=True, confirmed_by=by, confirmed_at=time.time())
+        else:
+            for k in ("confirmed", "confirmed_by", "confirmed_at"):
+                c.pop(k, None)
+    update(folder, fn, by, f"цена № {pos} ({m.get('price_rub')}): " + ("подтверждена" if confirmed else "снято «подтверждено»"))
 
 
 def edit_price(folder: Path, file_id: str, pos: str, price_rub, by: str) -> None:

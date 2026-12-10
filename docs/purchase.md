@@ -50,6 +50,12 @@
   `psDbRows()`: только данные NocoDB (rf / abroad с `from_noco`, поставщики `source == "NocoDB"` или `in_noco`, без
   «не проверено»), лучшая и «к НМЦ» пересчитываются (решение пользователя 26.11.2026: в спецификации — только база).
 
+- Вид «По ценам» (0.49.0, по умолчанию; Светлана 10.12.2026): `renderOffersByPrice` — Цена 1…`OF_PRICE_COLS` (6)
+  по возрастанию (`ofPriceList`), поставщик — «▸ поставщик» у цены (`ofSupLine`, `ofOpen`; «поставщики у всех цен» —
+  localStorage `sb.of.sup`), колонка «Лучшая подтверждённая» (`ofConfirmedPick` / `ofConfCell`: min подтверждённых,
+  иначе `best`). «Подтверждено» — `offers.confirm`, `/offers/confirm`, поля `confirmed*` в `offers.json` cells; на
+  NocoDB не влияет. Переключатель `#of-view` (localStorage `sb.of.view`: prices | suppliers).
+
 ## Поставщики и бренды
 
 - `app/supplier_brands.py` (0.26.0, пользователь 17.11.2026: «выделять позиции спецификации с брендами наших

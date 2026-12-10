@@ -4233,22 +4233,57 @@ function letterDetails(L, can) {
   body.addEventListener("input", () => { L.body = body.value; L.dirty = true; note.hidden = false; });
   const note = el("div", { class: "muted small", text: "Текст изменён вручную — при смене позиций список в тексте поправьте сами." });
   note.hidden = !L.dirty;
+  // 0.49.1 (Светлана 10.12.2026: «чтоб был выбор (поиск) как в спецификации… либо возможность снять все галки разом;
+  // приходится сначала 100 позиций снять, потом выбрать нужные»): поиск по позициям, «отметить / снять показанные»,
+  // счётчик. Снятые позиции поставщика остаются в списке (раньше после перерисовки пропадали) — из L._all.
+  L._all = L._all || L.positions.slice();
   const all = new Set(L.positions);
-  const choices = (L.supplier_id ? L.positions : rq.d.positions.map((p) => p.n)).map((n) => {
+  const base = L.supplier_id ? L._all : rq.d.positions.map((p) => p.n);
+  const count = el("span", { class: "muted small" });
+  const changed = () => {
+    L.positions = rq.d.positions.map((x) => x.n).filter((x) => all.has(x));
+    if (!L.dirty) body.value = L.body = rqBody(L);
+    count.textContent = `выбрано ${L.positions.length} из ${base.length}`;
+  };
+  const items = base.map((n) => {
     const p = rq.d.positions.find((x) => x.n === n);
+    const text = p ? p.line : String(n);
     const box = el("input", { type: "checkbox" });
     box.checked = all.has(n);
     box.disabled = !can;
-    box.addEventListener("change", () => {
-      if (box.checked) all.add(n); else all.delete(n);
-      L.positions = rq.d.positions.map((x) => x.n).filter((x) => all.has(x));
-      if (!L.dirty) body.value = L.body = rqBody(L);
-    });
-    return el("label", { class: "rq-pos small" }, box, document.createTextNode(" " + (p ? p.line : n)));
+    box.addEventListener("change", () => { if (box.checked) all.add(n); else all.delete(n); changed(); });
+    const lab = el("label", { class: "rq-pos small" }, box, document.createTextNode(" " + text));
+    return { n, box, lab, hay: (String(n) + " " + text).toLowerCase().replace(/ё/g, "е") };
   });
+  const shownItems = () => items.filter((x) => !x.lab.hidden);
+  const filter = () => {
+    const words = (L.posQ || "").toLowerCase().replace(/ё/g, "е").split(/\s+/).filter(Boolean);
+    for (const x of items) x.lab.hidden = !words.every((w) => x.hay.includes(w));
+  };
+  const q = el("input", { type: "search", class: "rq-pos-q", value: L.posQ || "", placeholder: "Поиск позиции: №, наименование, марка" });
+  q.addEventListener("input", () => { L.posQ = q.value; filter(); });
+  const setShown = (on) => {
+    for (const x of shownItems()) { x.box.checked = on; if (on) all.add(x.n); else all.delete(x.n); }
+    changed();
+  };
+  const link = (text, title, fn) => {
+    const a = el("a", { href: "#", text, title });
+    a.addEventListener("click", (e) => { e.preventDefault(); fn(); });
+    return a;
+  };
+  const tools = el("div", { class: "rq-pos-sel small" }, q,
+    can ? link("отметить показанные", "Поставить галочки у всех позиций, найденных поиском", () => setShown(true)) : null,
+    can ? link("снять показанные", "Снять галочки у позиций, найденных поиском", () => setShown(false)) : null,
+    can ? link("снять все", "Снять галочки у всех позиций письма", () => {
+      for (const x of items) x.box.checked = false;
+      all.clear();
+      changed();
+    }) : null, count);
+  filter();
+  changed();
   det.append(el("label", { class: "field" }, el("span", { class: "label", text: "Тема (метка [SB-…] для ответов добавится при отправке)" }), subject),
     el("label", { class: "field" }, el("span", { class: "label", text: "Текст" }), body), note,
-    el("div", { class: "label", text: "Позиции в письме и во вложении" }), el("div", { class: "rq-poslist" }, ...choices));
+    el("div", { class: "label", text: "Позиции в письме и во вложении" }), tools, el("div", { class: "rq-poslist" }, ...items.map((x) => x.lab)));
   return det;
 }
 
@@ -4497,7 +4532,9 @@ function updateRqPosAsk() {
   const n = rqPos.sel.size;
   $("rq-pos-ask").textContent = n ? `✉ Запросить по выбранным (${n})` : "✉ Запросить по выбранным";
   $("rq-pos-ask").disabled = !n;
+  $("rq-pos-clear").hidden = !n || $("rq-pos-ask").hidden;
 }
+$("rq-pos-clear").addEventListener("click", () => { rqPos.sel.clear(); renderRqPos(); });
 
 $("rq-pos-search").addEventListener("input", (e) => { rqPos.q = e.target.value.trim().toLowerCase().replace(/ё/g, "е"); rqPos.showAll = false; renderRqPos(); });
 $("rq-pos-ask").addEventListener("click", () => askPositions([...rqPos.sel]));
@@ -5025,7 +5062,7 @@ function ofRows() {
     const best = of.d.best[p.n];
     const bp = ofBestPrice(p);
     return { ...p, cnt: offers.length, sel: offers.some((o) => o.selected && !o.written), written: offers.filter((o) => o.written).length,
-      unwritten: offers.some((o) => o.price_rub && !o.written),
+      unwritten: offers.some((o) => o.price_rub && !o.written), confirmed: offers.some((o) => o.confirmed && o.price_rub),
       bestPrice: bp, ratio: bp && p.nmc ? bp / p.nmc : null, warnBest: Boolean(best && best.with_warn), ps: psBy.get(String(p.n)) || null };
   });
 }
@@ -5049,6 +5086,8 @@ function ofDefs() {
     order: ["отмечена", "в NocoDB", "есть цена", "с замечанием", "цена не найдена", "нет цены"],
     values: (r) => [ofCellState(ofOffers(r.n, s.key)[0])] });
   defs.push({ key: "best", label: "Лучшая цена", values: (r) => [r.bestPrice ? "есть" : "(нет)"] },
+    { key: "conf", label: "Лучшая подтверждённая", order: ["подтверждена", "не подтверждена", "(нет цены)"],
+      values: (r) => [!r.bestPrice ? "(нет цены)" : r.confirmed ? "подтверждена" : "не подтверждена"] },
     { key: "ratio", label: "К НМЦ", order: ["≤ 85 % НМЦ", "85–100 % НМЦ", "выше НМЦ", "нет цены", "нет НМЦ"],
       values: (r) => [!r.nmc ? "нет НМЦ" : !r.bestPrice ? "нет цены" : r.ratio <= 0.85 ? "≤ 85 % НМЦ" : r.ratio <= 1 ? "85–100 % НМЦ" : "выше НМЦ"] });
   return defs;
@@ -5115,6 +5154,8 @@ function renderOffers() {
   $("of-write").textContent = wr.length ? `Записать в NocoDB (${wr.join("; ")})` : "Записать в NocoDB";
   const byKey = new Map(defs.map((x) => [x.key, x]));
   const th = (key, text, cls) => cfTh("of", byKey.get(key), all, defs, renderOffers, text, cls);
+  ofViewButtons(noOffers);
+  if (!noOffers && ofView() === "prices") return ofFinish(renderOffersByPrice(rows, all, th), false);
   const head = el("tr", {}, el("th", { class: "stick0", text: "№" }), el("th", { class: "stick1", text: "Позиция" }),
     th("brand", "Бренд"), th("country", "Страна"), el("th", { text: "Кол-во" }), th("nmc", "НМЦ за ед."),
     ...sups.map((s) => {
@@ -5160,12 +5201,164 @@ function renderOffers() {
     }), el("td"), el("td"));
   const table = el("table", { class: "of-table" }, el("thead", {}, head), body, noOffers ? null : el("tfoot", {}, foot));
   if (noOffers) replaceSafe($("of-wrap"), emptyNote(), table);
-  else replaceSafe($("of-wrap"), table);
+  ofFinish(table, noOffers);
+}
+
+function ofFinish(table, placed) {
+  if (!placed) replaceSafe($("of-wrap"), table);
   if (rq.d) renderRqPos();      // цены поставщиков — в таблицу «Позиции и поставщики»
   const first = table.querySelector("th.stick0");
   if (first) table.style.setProperty("--stick1-left", first.offsetWidth + "px");
   renderOfferComments();
   if ($("op-dlg").open) renderOpDlg();
+}
+
+// ---------- вид «По ценам» (0.49.0) ----------
+// Светлана 10.12.2026: «сверху не поставщики с колонками, а просто цена 1, цена 2, цена 3, чтоб были видно в
+// сравнении… дальше колонка лучшая подтверждённая цена с возможностью отметить галочкой; поставщик, предоставивший
+// цену, — раскрывающимся по запросу у цены; на 6 цен достаточно колонок». Прежний вид — кнопкой «По поставщикам».
+const OF_PRICE_COLS = 6;
+const ofOpen = new Set();      // раскрытые поставщики у цен: «<№>|<ключ поставщика>»
+function lsGet(k, def) { try { return localStorage.getItem(k) || def; } catch (e) { return def; } }
+function lsSet(k, v) { try { localStorage.setItem(k, v); } catch (e) { /* хранилище недоступно */ } }
+function ofView() { return lsGet("sb.of.view", "prices"); }
+function ofShowAllSup() { return lsGet("sb.of.sup", "") === "1"; }
+
+function ofViewButtons(noOffers) {
+  const box = $("of-view");
+  box.hidden = noOffers;
+  if (noOffers) return;
+  const v = ofView();
+  const b = (key, text, title) => {
+    const x = el("button", { class: "btn small " + (v === key ? "primary" : "ghost"), type: "button", text, title });
+    x.addEventListener("click", () => { lsSet("sb.of.view", key); renderOffers(); });
+    return x;
+  };
+  const parts = [b("prices", "По ценам", "Цена 1, цена 2… по возрастанию, поставщик — по щелчку у цены"),
+    b("suppliers", "По поставщикам", "Колонка на каждого поставщика (прежний вид)")];
+  if (v === "prices") {
+    const cb = el("input", { type: "checkbox" });
+    cb.checked = ofShowAllSup();
+    cb.addEventListener("change", () => { lsSet("sb.of.sup", cb.checked ? "1" : ""); ofOpen.clear(); renderOffers(); });
+    parts.push(el("label", { class: "small of-supall", title: "Показать поставщика у всех цен сразу" }, cb, " поставщики у всех цен"));
+  }
+  replaceSafe(box, ...parts);
+}
+
+// Цены позиции: по одной (первой) от каждого поставщика, по возрастанию; без цены — в конце.
+function ofPriceList(n) {
+  return of.d.suppliers.map((s) => ({ s, o: ofOffers(n, s.key)[0] })).filter((x) => x.o)
+    .sort((a, b) => (a.o.price_rub || 1e15) - (b.o.price_rub || 1e15));
+}
+// Лучшая подтверждённая: самая низкая из подтверждённых, иначе лучшая (ещё не подтверждена).
+function ofConfirmedPick(n, list) {
+  const conf = list.filter((x) => x.o.confirmed && x.o.price_rub);
+  if (conf.length) return { ...conf[0], count: conf.length };
+  const b = of.d.best[n];
+  const x = b && list.find((y) => y.s.key === b.supplier);
+  return x ? { ...x, count: 0 } : null;
+}
+
+function ofSupLine(r, s, o) {
+  const k = r.n + "|" + s.key;
+  const open = ofShowAllSup() || ofOpen.has(k);
+  const box = el("div", { class: "of-supline small" });
+  box.addEventListener("click", (e) => e.stopPropagation());
+  if (!ofShowAllSup()) {
+    const t = el("button", { class: "of-reveal", type: "button", text: open ? "▾ поставщик" : "▸ поставщик",
+      title: open ? "Скрыть поставщика" : "Показать поставщика этой цены" });
+    t.addEventListener("click", () => { if (ofOpen.has(k)) ofOpen.delete(k); else ofOpen.add(k); renderOffers(); });
+    box.append(t);
+  }
+  if (open) {
+    const f = s.files.find((x) => x.id === o.file_id) || {};
+    box.append(el("div", { class: "of-supname", text: s.name, title: [f.name, f.mail ? "письмо от " + f.mail.from : ""].filter(Boolean).join("\n") }),
+      el("div", { class: "muted", text: s.vat && s.vat !== "не указано" ? s.vat : "НДС не указан" }));
+    if (of.d.can_write && o.price_rub) {
+      const c = el("button", { class: "of-reveal", type: "button", text: o.confirmed ? "✔ подтверждена · снять" : "отметить «подтверждена»" });
+      c.addEventListener("click", () => ofConfirm(r, o, !o.confirmed));
+      box.append(c);
+    }
+  }
+  return box;
+}
+
+function ofConfirm(r, o, confirmed) {
+  offersAction("/offers/confirm", { file: o.file_id, pos: r.n, confirmed },
+    confirmed ? `№ ${r.n}: цена ${rub(o.price_rub)} подтверждена` : `№ ${r.n}: отметка «подтверждена» снята`);
+}
+
+function ofConfCell(r, pick) {
+  const td = el("td", { class: "of-conf num" + (pick && pick.count ? " ok" : "") });
+  if (!pick) return td;
+  const o = pick.o;
+  const cb = el("input", { type: "checkbox", title: o.confirmed ? "Снять «подтверждено»" : "Поставщик подтвердил эту цену" });
+  cb.checked = Boolean(o.confirmed);
+  cb.disabled = !of.d.can_write;
+  cb.addEventListener("change", () => ofConfirm(r, o, cb.checked));
+  td.append(el("label", { class: "of-conf-line" }, cb, el("b", { text: rub(o.price_rub) })),
+    el("div", { class: "muted small", text: pick.count ? (pick.count > 1 ? `подтверждено цен: ${pick.count}` : "подтверждена") : "лучшая · не подтверждена" }),
+    ofSupLine(r, pick.s, o));
+  return td;
+}
+
+function renderOffersByPrice(rows, all, th) {
+  const d = of.d;
+  const lists = new Map(all.map((r) => [r.n, ofPriceList(r.n)]));
+  const ncol = Math.max(1, Math.min(OF_PRICE_COLS, Math.max(0, ...all.map((r) => lists.get(r.n).length))));
+  const head = el("tr", {}, el("th", { class: "stick0", text: "№" }), el("th", { class: "stick1", text: "Позиция" }),
+    th("brand", "Бренд"), th("country", "Страна"), el("th", { text: "Кол-во" }), th("nmc", "НМЦ за ед."),
+    ...Array.from({ length: ncol }, (_, i) => el("th", { class: "of-pcol", text: `Цена ${i + 1}`,
+      title: i === 0 ? "Самая низкая цена по позиции" : "Цены по возрастанию" })),
+    th("conf", "Лучшая подтверждённая", "of-conf-h"), th("ratio", "К НМЦ"));
+  const body = el("tbody");
+  if (!rows.length) body.append(el("tr", {}, el("td", { colspan: String(8 + ncol), class: "muted", text: "Нет позиций с такими фильтрами." })));
+  let sum = 0, confN = 0, priced = 0;
+  for (const r of rows) {
+    const list = lists.get(r.n);
+    const b = d.best[r.n];
+    const pick = ofConfirmedPick(r.n, list);
+    if (pick && pick.o.price_rub) {
+      sum += pick.o.price_rub * (Number(String(r.qty || "").replace(",", ".")) || 1);
+      priced += 1;
+      if (pick.count) confN += 1;
+    }
+    const ed = el("button", { class: "op-open", type: "button", title: "Окно позиции: все предложения, исправить цену, комментарии", text: "✏" });
+    ed.addEventListener("click", () => openOpDlg(r.n));
+    const cm = ofComments("pos:" + r.n).length;
+    const pos = el("td", { class: "stick1" }, el("div", { text: r.name }));
+    if (r.brand && r.brand !== r.maker) pos.append(el("div", { class: "muted small", text: r.brand }));
+    if (cm) {
+      const c = el("button", { class: "of-cm has", type: "button", title: "Комментарии к позиции", text: `💬 ${cm}` });
+      c.addEventListener("click", () => openOpDlg(r.n));
+      pos.append(c);
+    }
+    const cells = [];
+    for (let i = 0; i < ncol; i++) {
+      const x = list[i];
+      if (!x) { cells.push(el("td", { class: "of-cell none", text: "" })); continue; }
+      const td = offerCell(r, x.s, b);
+      td.append(ofSupLine(r, x.s, x.o));
+      if (i === ncol - 1 && list.length > ncol) {
+        const more = el("button", { class: "of-reveal", type: "button", text: `+ ещё ${list.length - ncol} — в окне ✏` });
+        more.addEventListener("click", (e) => { e.stopPropagation(); openOpDlg(r.n); });
+        td.append(more);
+      }
+      cells.push(td);
+    }
+    body.append(el("tr", { class: r.cnt ? null : "of-empty" },
+      el("td", { class: "stick0 num" }, el("span", { text: r.n }), ed), pos,
+      ofFieldCell(r, "maker"), ofFieldCell(r, "country"),
+      el("td", { class: "num", text: [r.qty, r.unit].filter((x) => x !== null && x !== undefined && x !== "").join(" ") }),
+      el("td", { class: "num", text: r.nmc ? rub(r.nmc) : "" }),
+      ...cells, ofConfCell(r, pick), el("td", { class: "num" }, ratioBadge(pick && pick.o.price_rub, r.nmc))));
+  }
+  const foot = el("tr", { class: "of-total" }, el("td", { class: "stick0" }),
+    el("td", { class: "stick1", text: "Итого по колонке «Лучшая подтверждённая»" }),
+    el("td"), el("td"), el("td"), el("td"), ...Array.from({ length: ncol }, () => el("td")),
+    el("td", { class: "num" }, el("div", { text: "≈ " + rub(sum) }),
+      el("div", { class: "muted small", text: `позиций: ${priced}, подтверждено: ${confN}` })), el("td"));
+  return el("table", { class: "of-table of-byprice" }, el("thead", {}, head), body, el("tfoot", {}, foot));
 }
 
 // Бренд / страна: правка на сайте, ещё не в NocoDB, — «⏳» и прежнее значение в подсказке (0.42.0).
@@ -5200,6 +5393,7 @@ function offerCell(p, s, best) {
   else if (o.write_status === "requested" || o.write_status === "running") facts.push("записывается…");
   if (o.edited) facts.push("✏ исправлено");
   if (o.manual) facts.push("✍ вручную");
+  if (o.confirmed) facts.push("✔ подтверждена");
   if (!o.written && o.selected) facts.push("⏳ не в NocoDB");
   if (o.currency && o.currency !== "RUB" && o.price) facts.push(`${o.price} ${o.currency}`);
   if (offers.length > 1) facts.push(`ещё ${offers.length - 1}`);

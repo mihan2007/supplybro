@@ -96,7 +96,7 @@ RULES = [
     # Запись цен поставщиков в NocoDB и выбор в «Предложениях» (0.29.0) — только «offers» (закупщик, администраторы).
     (re.compile(r"^/pricelists/write$"), "offers", "записал цены поставщика в NocoDB"),
     (re.compile(r"^/offers/write$"), "offers", "записал выбранные цены поставщиков в NocoDB"),
-    (re.compile(r"^/offers/(select|best|price)$"), "offers", "выбрал / исправил цены поставщиков"),
+    (re.compile(r"^/offers/(select|best|price|confirm)$"), "offers", "выбрал / исправил / подтвердил цены поставщиков"),
     (re.compile(r"^/offers/manual(/remove)?$"), "offers", "внёс / убрал цену поставщика вручную"),
     (re.compile(r"^/offers/position$"), "offers", "исправил бренд / страну позиции"),
     (re.compile(r"^/offers/comment(/delete)?$"), "purchase", "комментарий к предложениям поставщиков"),

@@ -1540,6 +1540,14 @@ def api_offers_select(client_id: str, folder: str, data: dict = Body(...)):
     return {"changed": _offers_call(offers.select, base, list(data.get("cells") or []), by)}
 
 
+@app.post("/api/clients/{client_id}/offers/confirm")
+def api_offers_confirm(client_id: str, folder: str, data: dict = Body(...)):
+    client, base, by = _offers_ctx(client_id, folder)
+    _offers_call(offers.confirm, base, str(data.get("file") or ""), str(data.get("pos") or ""),
+                 bool(data.get("confirmed")), by)
+    return {"ok": True}
+
+
 @app.post("/api/clients/{client_id}/offers/best")
 async def api_offers_best(client_id: str, folder: str):
     client, base, by = _offers_ctx(client_id, folder)
