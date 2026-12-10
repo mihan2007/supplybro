@@ -913,4 +913,5 @@ body.no-purchase .of-drop { display: none; }
 /* Письмо: поиск и выбор позиций (0.49.1) */
 .rq-pos-sel { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin: 4px 0 6px; }
 .rq-pos-sel .rq-pos-q { flex: 1 1 260px; max-width: 420px; }
+.rq-pos-sel .rq-att-quick { margin-left: auto; display: inline-flex; gap: 8px; align-items: center; }
 .rq-pos[hidden] { display: none !important; }

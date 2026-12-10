@@ -4278,13 +4278,31 @@ function letterDetails(L, can) {
       for (const x of items) x.box.checked = false;
       all.clear();
       changed();
-    }) : null, count);
+    }) : null, count, can ? attQuick(L) : null);
   filter();
   changed();
   det.append(el("label", { class: "field" }, el("span", { class: "label", text: "Тема (метка [SB-…] для ответов добавится при отправке)" }), subject),
     el("label", { class: "field" }, el("span", { class: "label", text: "Текст" }), body), note,
     el("div", { class: "label", text: "Позиции в письме и во вложении" }), tools, el("div", { class: "rq-poslist" }, ...items.map((x) => x.lab)));
   return det;
+}
+
+// 0.49.3 (пользователь 10.12.2026, скриншот): «📎 вложить файл» — рядом с выбором позиций. Файлы с компьютера
+// добавляются в те же вложения письма (L.att), что и «Ещё этому поставщику» в шапке карточки.
+function attQuick(L) {
+  L.att = L.att || [];
+  const input = el("input", { type: "file", multiple: "multiple", hidden: "hidden" });
+  input.addEventListener("change", () => {
+    for (const f of input.files) L.att.push({ src: "pc", file: f, name: f.name, size: f.size });
+    input.value = "";
+    if (attTooMuch(attUnion(rq.att || [], L.att))) toast(`Вложений слишком много: не больше ${ATT_MAX_FILES} файлов и ${ATT_MAX_MB} МБ в одном письме`, true);
+    renderRequests();
+  });
+  const btn = el("button", { class: "btn ghost small", type: "button", title: "Приложить к этому письму файл с компьютера (ТЗ, чертёж, опросный лист…)", text: "📎 Вложить файл" });
+  btn.addEventListener("click", () => input.click());
+  const n = L.att.length;
+  return el("span", { class: "rq-att-quick" }, btn, input,
+    n ? el("span", { class: "muted small", title: L.att.map((a) => a.name).join("\n"), text: `вложено: ${n} (${fmtSize(attBytes(L.att))})` }) : null);
 }
 
 async function onAddressChange(L, input, check, card) {
