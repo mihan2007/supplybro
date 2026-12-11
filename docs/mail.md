@@ -88,3 +88,11 @@
   раскрывает #rq-new, переходит во вкладку «Письма» (в виде «по позициям» — остаётся). Этап в шапке — «Письма».
 - Выбор позиций в письме (0.49.1): в `letterDetails` — поиск (`L.posQ`), «отметить / снять показанные», «снять все»,
   счётчик; список позиций поставщика — `L._all` (снятые видны). «Позиции и поставщики» — «Снять выбор» (`#rq-pos-clear`).
+
+## Иностранные поставщики (0.50.0)
+
+- Признак — поля «Страна» и «Язык переписки» «Поставщиков» (`supplier_brands.geo_of` → `country`, `lang`, `foreign`,
+  `en`, `flag` у поставщика и у черновика письма). Страница: `rq.geo` + `renderRqGeo` (`#rq-geo`, `#rq-pos-geo`),
+  `rqGeoPass` в `rqVisible` и `rqPosRows`, `rqSupLabel`. Шаблон `en` (`LATE_SEEDS`), `tplIsEn` / `rqLineEn` /
+  `TPL_GREETINGS_EN` / `TPL_XLSX_EN`, `#rq-tpl-en` + `rqDefaultTpl` / `rqApplyTpl(from, only)`. Письмо с английским
+  шаблоном — `lang: "en"` → `xlsx_name` / `_xlsx_en` («RFQ K955.xlsx»). Наименования позиций не переводятся.

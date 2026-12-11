@@ -276,6 +276,34 @@ def confirm(folder: Path, file_id: str, pos: str, confirmed: bool, by: str) -> N
     update(folder, fn, by, f"цена № {pos} ({m.get('price_rub')}): " + ("подтверждена" if confirmed else "снято «подтверждено»"))
 
 
+def confirm_many(folder: Path, items: list[dict], confirmed: bool, by: str) -> int:
+    """«Подтверждено» сразу для нескольких цен (0.49.6: галочки в карточке документа поставщика): [{file, pos}]."""
+    pairs = []
+    for it in items or []:
+        fid, pos = str(it.get("file") or ""), str(it.get("pos") or "")
+        m = _match(folder, fid, pos)
+        pairs.append((fid, pos, m.get("price_rub")))
+    if not pairs:
+        raise OfferError("не выбрано ни одной позиции")
+
+    def fn(data):
+        n = 0
+        for fid, pos, _ in pairs:
+            c = data["cells"].setdefault(cell_key(fid, pos), {})
+            if confirmed:
+                if not c.get("confirmed"):
+                    n += 1
+                c.update(confirmed=True, confirmed_by=by, confirmed_at=time.time())
+            else:
+                if c.get("confirmed"):
+                    n += 1
+                for k in ("confirmed", "confirmed_by", "confirmed_at"):
+                    c.pop(k, None)
+        return n
+    nums = ", ".join(pos for _, pos, _ in pairs)
+    return update(folder, fn, by, f"позиции № {nums}: " + ("подтверждены" if confirmed else "снято «подтверждено»"))
+
+
 def edit_price(folder: Path, file_id: str, pos: str, price_rub, by: str) -> None:
     """Исправить цену (руб. за ед.); None — вернуть найденную в документе."""
     m = _match(folder, file_id, pos)

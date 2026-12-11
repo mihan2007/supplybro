@@ -351,6 +351,7 @@
             <button class="btn small need-purchase" id="rq-pos-ask" type="button" disabled>✉ Запросить по выбранным</button>
           </div>
         </div>
+        <div class="chip-row small rq-geo" id="rq-pos-geo" hidden></div>
         <div class="chip-row small" id="rq-pos-filters"></div>
         <div class="table-wrap rq-pos-wrap"><table id="rq-pos"></table></div>
         <div class="muted small" id="rq-pos-more"></div>
@@ -359,10 +360,13 @@
       <details class="rq-new" id="rq-new">
         <summary><b>✉ Новый запрос цен</b> <span class="muted" id="rq-new-info"></span></summary>
         <!-- Фильтр по брендам (0.33.0): только поставщики выбранных брендов и только позиции этих брендов -->
+        <!-- Российские / иностранные поставщики (0.50.0) -->
+        <div class="chip-row small rq-geo" id="rq-geo" hidden></div>
         <div class="rq-brands small" id="rq-brands" hidden></div>
         <!-- Шаблон письма (0.45.1: наверху — внизу у кнопки отправки его не замечали) -->
         <div class="rq-tpl-bar need-purchase" id="rq-tpl-bar">
           <label class="inline"><b>Шаблон для всех писем</b> <select id="rq-tpl"></select></label>
+          <label class="inline" id="rq-tpl-en-wrap" hidden title="Иностранным поставщикам (язык переписки английский или страна не из русскоязычных)"><b>🌍 иностранным</b> <select id="rq-tpl-en"></select></label>
           <span class="muted small">— у каждого письма шаблон можно поменять в его карточке</span>
           <button class="btn small" id="rq-tpl-edit" type="button" title="Создать и править шаблоны писем">✎ Редактор шаблонов</button>
         </div>

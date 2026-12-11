@@ -2439,6 +2439,7 @@ async function loadChat() {
   chatMsgs = d.messages;
   plData = null;
   plSel.clear();
+  plConfSel.clear();
   renderChatLog();
   $("chat-own").hidden = !d.personal;                    // личный чат (0.20.0): чужие вопросы не видны
   const purchase = !document.body.classList.contains("no-purchase");
@@ -2458,6 +2459,77 @@ async function loadChat() {
 let chatMsgs = [];          // сообщения чата (для общего порядка с карточками прайсов)
 let plData = null;          // /pricelists
 const plSel = new Map();    // id файла → отмеченные к записи позиции (Set)
+const plConfSel = new Map(); // 0.49.6: id файла → позиции, выбранные галочками для «подтвердить / снять» (Set)
+
+// Цена документа в «Предложениях поставщиков» (там — «подтверждено», кто и когда).
+function ofCellOf(fileId, pos) {
+  if (!of.d) return null;
+  for (const list of Object.values(of.d.cells[String(pos)] || {})) {
+    const o = list.find((x) => x.file_id === fileId);
+    if (o) return o;
+  }
+  return null;
+}
+
+function confWho(o) {
+  return o && o.confirmed ? "Подтверждена" + (o.confirmed_by ? " · " + o.confirmed_by : "") +
+    (o.confirmed_at ? " · " + fmtWhen(o.confirmed_at) : "") : "";
+}
+
+// Расхождения позиции конкурса и строки документа (0.50.1): сравниваются «характеристики» — слова с цифрами
+// (1250A, 690V, 170M6466, 3BKN/50) и длинные номера; кириллица-двойники (А, В, С, Е, К, М…) приравнены к латинице,
+// «690V» = «690VAC». Зелёным — есть в обоих, красным — в документе другое / в позиции, но нет в документе.
+const PL_CYR = { "а": "a", "в": "v", "е": "e", "к": "k", "м": "m", "н": "h", "о": "o", "р": "p", "с": "c", "т": "t", "у": "y", "х": "x" };
+const PL_SPLIT = /(\s+|[;,()«»"']|:\s)/;
+function plSpec(tok) {
+  const raw = String(tok || "").trim();
+  if (!/\d/.test(raw)) return "";
+  if (/^[\d\s.,]+$/.test(raw)) return /^\d{7,}$/.test(raw) ? raw : "";     // цены, количества — не характеристики
+  if (!/[a-zа-яё]/i.test(raw)) return "";
+  const n = raw.toLowerCase().replace(/[авекмнорстух]/g, (ch) => PL_CYR[ch]).replace(/[*\-_.:]/g, "").replace(/[\/\\]+$/, "");
+  if (/[а-яё]/.test(n.replace(/^\d+(?:[.,]\d+)?/, "")) && !/^\d/.test(n)) return "";   // русское слово с цифрой — не артикул
+  return n;
+}
+function plSame(a, b) {
+  if (a === b) return true;
+  const ma = a.match(/^(\d+(?:[.,]\d+)?)([a-zа-я]+)$/), mb = b.match(/^(\d+(?:[.,]\d+)?)([a-zа-я]+)$/);
+  return Boolean(ma && mb && ma[1] === mb[1] && (ma[2].startsWith(mb[2]) || mb[2].startsWith(ma[2])));
+}
+function plSpecs(text) { return String(text || "").split(PL_SPLIT).map(plSpec).filter(Boolean); }
+function plHas(list, flat, n) { return list.some((x) => plSame(x, n)) || flat.includes(n); }
+function plMarked(text, other, otherFlat) {
+  return String(text || "").split(PL_SPLIT).map((piece) => {
+    const n = plSpec(piece);
+    if (!n) return document.createTextNode(piece);
+    const ok = plHas(other, otherFlat, n);
+    return el("span", { class: ok ? "df-ok" : "df-bad", title: ok ? "Совпадает с позицией конкурса" : "Этого нет в позиции конкурса — проверьте" }, piece);
+  });
+}
+function plDiffCells(m) {
+  const doc = m.text || m.line || "";
+  const posSpecs = plSpecs(m.name), docSpecs = plSpecs(doc);
+  const flat = (t) => plSpecs(t).join(" ") + " " + String(t || "").toLowerCase().replace(/[авекмнорстух]/g, (ch) => PL_CYR[ch]).replace(/[\s*\-_.:]/g, "");
+  const posFlat = flat(m.name), docFlat = flat(doc);
+  const missing = [...new Set(String(m.name || "").split(PL_SPLIT).filter((p) => { const n = plSpec(p); return n && !plHas(docSpecs, docFlat, n); }).map((p) => p.trim()))];
+  const posTd = el("td", {}, el("div", {}, ...(doc ? plMarked(m.name, docSpecs, docFlat).map((x) => (x.classList && x.classList.contains("df-ok") ? document.createTextNode(x.textContent) : x)) : [document.createTextNode(m.name)])),
+    el("div", { class: "muted small", text: [m.qty, m.unit].filter(Boolean).join(" ") + (m.nmc ? " · НМЦ " + rub(m.nmc) : "") }));
+  for (const sp of posTd.querySelectorAll(".df-bad")) sp.title = "Этого нет в строке документа";
+  const docTd = el("td", { class: "pl-line", title: `Строка ${m.line_no}: ${m.line}` }, ...plMarked(doc, posSpecs, posFlat));
+  if (doc && missing.length) docTd.append(el("div", { class: "df-miss small", text: "нет в документе: " + missing.join(" · ") }));
+  return [posTd, docTd];
+}
+
+// Шпаргалка цветов строк в карточках документов (0.49.6).
+function plLegend() {
+  const chip = (cls, text) => el("span", { class: "pl-legend-item" }, el("span", { class: "pl-swatch " + cls }), text);
+  return el("div", { class: "pl-legend small" }, el("span", { class: "muted", text: "Цвета строк: " }),
+    chip("conf", "подтверждена поставщиком"), chip("none", "не подтверждена"),
+    el("span", { class: "muted", text: " · колонка «NocoDB»: " }), el("span", { class: "pl-noco", text: "⏳ к записи" }),
+    el("span", { class: "pl-noco done", text: "записана" }),
+    el("span", { class: "muted", text: " · галочки слева — выбрать, что подтвердить или снять" }),
+    el("span", { class: "muted", text: "Характеристики и артикулы: " }), el("span", { class: "df-ok", text: "совпадают" }),
+    el("span", { class: "df-bad", text: "отличаются / нет в другом" }));
+}
 const plCards = new Map();  // id файла → карточка в чате
 let plTimer = null;
 const PL_BUSY = (f) => ["queued", "running"].includes(f.status) || ["requested", "running"].includes((f.write || {}).status);
@@ -2500,6 +2572,7 @@ function renderSupplierDocs() {
   plCards.clear();
   const nodes = files.map((f) => { const n = pricelistCard(f); plCards.set(f.id, n); return n; });
   if (quiet.length) nodes.unshift(quietMailRow(quiet));
+  if (files.length) nodes.unshift(plLegend());
   const busy = files.filter(PL_BUSY).length;
   $("of-docs-title").textContent = `Документы поставщиков · ${files.length}` + (quiet.length ? ` · писем без цен: ${new Set(quiet.map((f) => f.mail.inbox_id || f.mail.from)).size}` : "") + (busy ? ` · разбирается: ${busy}` : "");
   replaceSafe($("of-docs-list"), ...(nodes.length ? nodes : [el("div", { class: "muted small", text: "Прайсов, КП, счетов и писем поставщиков пока нет." })]));
@@ -2579,11 +2652,34 @@ function pricelistCard(f) {
       const sel = plSel.get(f.id);
       const w = f.write || {};
       const locked = ["requested", "running"].includes(w.status);
-      const head = el("tr", {}, ...["", "№", "Позиция конкурса", "Строка документа", "Цена за ед.", "К НМЦ", "Совпадение"].map((h) => el("th", { text: h })));
+      // 0.49.6: галочки — выбрать позиции, чтобы подтвердить / снять «подтверждено»; цвет строки — подтверждена.
+      const canConf = Boolean(of.d && of.d.can_write);
+      if (!plConfSel.has(f.id)) plConfSel.set(f.id, new Set());
+      const csel = plConfSel.get(f.id);
+      const cells = new Map(ms.map((m) => [String(m.pos), ofCellOf(f.id, m.pos)]));
+      const pickable = ms.filter((m) => { const o = cells.get(String(m.pos)); return o && o.price_rub; }).map((m) => String(m.pos));
+      for (const n of [...csel]) if (!pickable.includes(n)) csel.delete(n);
+      const confN = ms.filter((m) => (cells.get(String(m.pos)) || {}).confirmed).length;
+      const all = el("input", { type: "checkbox", title: "Выбрать все позиции документа", disabled: !canConf || !pickable.length });
+      all.checked = pickable.length > 0 && csel.size === pickable.length;
+      all.indeterminate = csel.size > 0 && csel.size < pickable.length;
+      // 0.50.2: подписи колонок — галочки выбора и отметка NocoDB рядом путали.
+      const head = el("tr", {}, el("th", { class: "pl-pick", title: "Выбрать позиции, чтобы подтвердить или снять подтверждение" },
+          el("label", { class: "pl-pick-h" }, all, el("span", { class: "small", text: "✔ для подтверж\u00addения" }))),
+        ...[["NocoDB", "«⏳ к записи» — отмечена к записи в NocoDB, «записана» — уже в базе. Только показывает: отмечать — щелчком по цене в «Предложениях поставщиков»"], ["№"], ["Позиция конкурса"], ["Строка документа"], ["Цена за ед."], ["К НМЦ"], ["Совпадение"], ["Подтверждено"]]
+          .map(([h, t]) => el("th", { text: h, title: t || null })));
       const body = el("tbody");
+      const rowBoxes = [];
       for (const m of ms) {
         // 0.29.0: выбор и запись — только в «Предложениях поставщиков»; здесь — что найдено.
-        const cb = m.selected ? document.createTextNode("☑") : document.createTextNode("");
+        const cb = el("span", { class: "small" });      // 0.50.2: отметка к записи — по «Предложениям поставщиков»
+        {
+          const o2 = ofCellOf(f.id, m.pos);
+          const sel2 = o2 ? o2.selected : m.selected;
+          // 0.50.4: пометка-«таблетка», а не значок галочки — её не хочется нажимать.
+          if (o2 && o2.written) cb.append(el("span", { class: "pl-noco done", text: "записана", title: "Цена уже записана в NocoDB" }));
+          else if (sel2) cb.append(el("span", { class: "pl-noco", text: "⏳ к записи", title: "Отмечена к записи в NocoDB, ещё не записана. Записать — кнопкой «Записать в NocoDB» в «Предложениях поставщиков»" }));
+        }
         const price = el("td", { class: "num" }, el("b", { text: m.price_rub ? rub(m.price_rub) : "—" }));
         if (m.currency && m.currency !== "RUB" && m.price) price.append(el("div", { class: "muted small", text: `${m.price} ${m.currency}` }));
         if (m.price && !m.price_in_line) price.append(el("div", { class: "muted small", text: "пересчитано", title: "Этой суммы нет в строке документа — модель пересчитала (упаковка, сумма за количество). Проверьте." }));
@@ -2592,16 +2688,68 @@ function pricelistCard(f) {
         if ((m.problems || []).length) kind.append(" ", el("span", { class: "badge bad", text: "⚠ " + m.problems.join("; ") }));
         if (m.quote === "loose" || m.quote === "none") kind.append(" ", el("span", { class: "badge bad", text: "⚠ фрагмент не найден в документе дословно" }));
         if (m.note) kind.append(el("div", { class: "muted small", text: m.note }));
-        body.append(el("tr", { "data-pos": String(m.pos) }, el("td", {}, cb), el("td", { class: "num", text: m.pos }),
-          el("td", {}, el("div", { text: m.name }), el("div", { class: "muted small", text: [m.qty, m.unit].filter(Boolean).join(" ") + (m.nmc ? " · НМЦ " + rub(m.nmc) : "") })),
-          el("td", { class: "pl-line", title: `Строка ${m.line_no}: ${m.line}` }, m.text || m.line),
-          price, el("td", { class: "num" }, ratioBadge(m.price_rub, m.nmc)), kind));
+        const oc = cells.get(String(m.pos));
+        const pick = el("input", { type: "checkbox", disabled: !canConf || !pickable.includes(String(m.pos)),
+          title: !oc ? "Этой цены нет в «Предложениях поставщиков»" : !oc.price_rub ? "Цены нет — подтверждать нечего" : "Выбрать позицию" });
+        pick.checked = csel.has(String(m.pos));
+        rowBoxes.push([pick, String(m.pos)]);
+        const confTd = el("td", { class: "small" }, oc && oc.confirmed
+          ? el("span", { class: "badge ok", text: "✔ подтверждена", title: confWho(oc) })
+          : el("span", { class: "muted", text: "—" }));
+        if (oc && oc.confirmed && (oc.confirmed_by || oc.confirmed_at)) confTd.append(el("div", { class: "muted", text: [oc.confirmed_by, fmtWhen(oc.confirmed_at)].filter(Boolean).join(", ") }));
+        body.append(el("tr", { "data-pos": String(m.pos), class: [oc && oc.confirmed ? "pl-conf" : "", csel.has(String(m.pos)) ? "pl-picked" : ""].filter(Boolean).join(" ") || null },
+          el("td", { class: "pl-pick" }, pick), el("td", {}, cb), el("td", { class: "num", text: m.pos }),
+          ...plDiffCells(m),
+          price, el("td", { class: "num" }, ratioBadge(m.price_rub, m.nmc)), kind, confTd));
+      }
+      // 0.50.3: что делать галочками — строкой над таблицей (пользователь: «покажем, для чего эти галочки»).
+      if (canConf && pickable.length) {
+        box.append(el("div", { class: "pl-pick-hint small" },
+          el("b", { text: "Подтверждение цен: " }),
+          document.createTextNode("отметьте галочками слева позиции, цены которых поставщик подтвердил, и нажмите "),
+          el("b", { text: "«✔ Подтвердить выбранные»" }), document.createTextNode(" под таблицей. Подтверждённые строки — зелёные; " +
+            "снять — так же, кнопкой «Снять подтверждение». На запись в NocoDB не влияет.")));
       }
       box.append(el("div", { class: "table-wrap pl-wrap" }, el("table", { class: "pl-table" }, el("thead", {}, head), body)));
       // Запись в NocoDB — из таблицы «Предложения поставщиков» (сравнение с другими поставщиками, комментарии).
       const toOffers = el("a", { class: "btn small", href: "#offers", text: "Сравнить и записать — «Предложения поставщиков» →" });
       toOffers.addEventListener("click", (e) => { e.preventDefault(); goTo("offers"); });
       const actions = el("div", { class: "pl-actions" }, toOffers);
+      if (canConf && pickable.length) {
+        const doConf = (positions, confirmed) => {
+          if (!positions.length) return toast("Отметьте галочками позиции слева", true);
+          plConfSel.set(f.id, new Set());
+          offersAction("/offers/confirm", { items: positions.map((pos) => ({ file: f.id, pos })), confirmed },
+            (r) => (confirmed ? "Подтверждено позиций: " : "Снято подтверждение у позиций: ") + (r && r.changed !== undefined ? r.changed : positions.length));
+        };
+        const bOk = el("button", { class: "btn small", type: "button" });
+        const bOff = el("button", { class: "btn small ghost", type: "button" });
+        const sync = () => {
+          bOk.textContent = `✔ Подтвердить выбранные (${csel.size})`;
+          bOff.textContent = `Снять подтверждение (${csel.size})`;
+          bOk.disabled = bOff.disabled = !csel.size;
+          all.checked = pickable.length > 0 && csel.size === pickable.length;
+          all.indeterminate = csel.size > 0 && csel.size < pickable.length;
+        };
+        for (const [boxEl, pos] of rowBoxes) {
+          boxEl.addEventListener("change", () => { if (boxEl.checked) csel.add(pos); else csel.delete(pos); boxEl.closest("tr").classList.toggle("pl-picked", boxEl.checked); sync(); });
+        }
+        all.addEventListener("change", () => {
+          csel.clear();
+          if (all.checked) pickable.forEach((p) => csel.add(p));
+          for (const [boxEl, pos] of rowBoxes) { boxEl.checked = csel.has(pos); boxEl.closest("tr").classList.toggle("pl-picked", boxEl.checked); }
+          sync();
+        });
+        bOk.addEventListener("click", () => doConf([...csel], true));
+        bOff.addEventListener("click", () => doConf([...csel], false));
+        sync();
+        actions.append(bOk, bOff);
+        if (confN) {
+          const bAllOff = el("button", { class: "btn small ghost", type: "button", text: `Снять подтверждение со всего документа (${confN})` });
+          bAllOff.addEventListener("click", () => doConf(ms.filter((m) => (cells.get(String(m.pos)) || {}).confirmed).map((m) => String(m.pos)), false));
+          actions.append(bAllOff);
+        }
+      }
       if (w.status === "requested") actions.append(el("span", { class: "muted", text: "Запись в NocoDB — в очереди…" }));
       if (w.status === "running") actions.append(el("span", { class: "muted", text: "Записываю в спецификацию NocoDB…" }));
       box.append(actions);
@@ -3861,7 +4009,29 @@ $("mail-form").addEventListener("submit", saveMailbox);
 
 // ---------- запросы цен поставщикам (0.27.0) ----------
 
-const rq = { d: null, for: "", threads: [], sending: false, showAll: false, brands: new Set(), brandsAll: false, att: [] };
+const rq = { d: null, for: "", threads: [], sending: false, showAll: false, brands: new Set(), brandsAll: false, att: [],
+  geo: "all" };
+// Российские / иностранные поставщики (0.50.0): отбор писем и «Наших поставщиков», флаг страны у поставщика.
+const RQ_GEO = [["all", "все поставщики"], ["ru", "российские"], ["foreign", "🌍 иностранные"]];
+function rqGeoPass(L) {
+  if (!L.supplier_id || rq.geo === "all") return true;
+  return rq.geo === "foreign" ? Boolean(L.foreign) : !L.foreign;
+}
+function rqSupLabel(L) { return (L.foreign ? (L.flag || "🌍") + " " : "") + L.supplier_name; }
+function renderRqGeo(boxId) {
+  const box = $(boxId);
+  const sup = ((rq.d && rq.d.letters) || []).filter((L) => L.supplier_id);
+  const nf = sup.filter((L) => L.foreign).length;
+  box.hidden = !nf && rq.geo === "all";
+  if (box.hidden) return;
+  const cnt = { all: sup.length, ru: sup.length - nf, foreign: nf };
+  replaceSafe(box, el("span", { class: "muted", text: "Поставщики:" }), ...RQ_GEO.map(([k, label]) => {
+    const b = el("button", { type: "button", class: "chip-btn" + (rq.geo === k ? " on" : ""), text: `${label} · ${cnt[k]}`,
+      title: k === "foreign" ? "Страна не Россия или язык переписки не русский (поля «Страна» и «Язык переписки» в NocoDB)" : null });
+    b.addEventListener("click", () => { rq.geo = k; storageSet("sb.rq.geo", k); rqPos.showAll = false; renderRequests(); });
+    return b;
+  }));
+}
 const RQ_SHOW = 12;
 const RQ_LEVEL = { green: "✅", yellow: "🟡", grey: "⛔" };
 const isEmail = (v) => /^[^@\s<>,;"']+@[^@\s<>,;"']+\.[^@\s<>,;"']+$/.test(v);
@@ -3976,6 +4146,7 @@ async function loadRequests() {
   rq.showAll = false;
   rq.brands = new Set();
   rq.brandsAll = false;
+  rq.geo = RQ_GEO.some(([k]) => k === storageGet("sb.rq.geo")) ? storageGet("sb.rq.geo") : "all";
   for (const L of d.letters) { L.dirty = false; L.subjDirty = false; L.result = null; }
   rqApplyTpl(true);
   mailState.boxes = d.boxes || [];
@@ -4020,6 +4191,22 @@ function renderRqHint() {
 // ---- шаблоны писем (0.45.0) ----
 const TPL_GREETINGS = ["Добрый день!", "Здравствуйте!", "Добрый день, коллеги!"];
 const TPL_XLSX = "Перечень позиций — также во вложении (Excel): цены можно указать прямо в нём.";
+// Английские шаблоны (0.50.0): шаблон без русских букв (кроме меток) — английский; метки подставляются по-английски.
+const TPL_GREETINGS_EN = ["Hello,", "Dear Sir or Madam,", "Good day,"];
+const TPL_XLSX_EN = "The list of items is also attached (Excel) — you can fill in prices directly in it.";
+const RQ_UNITS_EN = { "шт": "pcs", "шт.": "pcs", "штук": "pcs", "компл": "set", "компл.": "set", "комплект": "set", "к-т": "set",
+  "м": "m", "м.": "m", "кг": "kg", "кг.": "kg", "г": "g", "л": "l", "уп": "pack", "уп.": "pack", "упак": "pack", "упак.": "pack",
+  "упаковка": "pack", "пара": "pair", "пар": "pair", "рул": "roll", "рул.": "roll", "рулон": "roll", "бухта": "coil",
+  "м2": "m²", "м²": "m²", "м3": "m³", "м³": "m³", "т": "t", "лист": "sheet", "ед": "unit", "ед.": "unit" };
+function tplIsEn(t) {
+  return Boolean(t && !t.standard && !/[а-яё]/i.test(`${t.subject || ""} ${t.body || ""}`.replace(/\{[^{}\n]{1,40}\}/g, "")));
+}
+function rqLineEn(p) {
+  let extra = p.brand && !p.name.toLowerCase().includes(p.brand.toLowerCase()) ? p.brand : "";
+  if (p.maker && !(p.name + " " + extra).toLowerCase().includes(p.maker.toLowerCase())) extra = (extra ? extra + ", " : "") + p.maker;
+  const unit = RQ_UNITS_EN[String(p.unit || "").trim().toLowerCase()] || p.unit || "";
+  return `${p.n}. ${p.name}` + (extra ? ` (${extra})` : "") + (p.qty ? ` — ${p.qty} ${unit}`.trimEnd() : "");
+}
 
 function tplHash(text) { let h = 0; for (const ch of String(text)) h = (h * 31 + ch.codePointAt(0)) >>> 0; return h; }
 function rqTemplates() { return (rq.d && rq.d.templates) || []; }
@@ -4046,13 +4233,14 @@ function tplShortTitle(t) {
 // Подстановка меток. L — письмо (поставщик, позиции); без L — пример для предпросмотра.
 function tplFill(text, L, opts = {}) {
   const sup = (L && L.supplier_name) || "";
+  const G = opts.en ? TPL_GREETINGS_EN : TPL_GREETINGS;
   const vals = {
-    "приветствие": L && L.supplier_id ? TPL_GREETINGS[tplHash(L.key) % TPL_GREETINGS.length] : TPL_GREETINGS[0],
+    "приветствие": L && L.supplier_id ? G[tplHash(L.key) % G.length] : G[0],
     "поставщик": sup,
     "позиции": opts.lines || "",
-    "номер": (rq.d && rq.d.internal) || "",
+    "номер": (rq.d && (opts.en ? rq.d.internal_latin || rq.d.internal : rq.d.internal)) || "",
     "предмет": tplShortTitle(rq.d && rq.d.title),
-    "вложение": opts.xlsx ? TPL_XLSX : "",
+    "вложение": opts.xlsx ? (opts.en ? TPL_XLSX_EN : TPL_XLSX) : "",
     "подпись": (rq.d && rq.d.signature) || "",
   };
   let out = String(text || "").replace(/\{([^{}\n]{1,40})\}/g, (m, k) => (k.toLowerCase() in vals ? vals[k.toLowerCase()] : m));
@@ -4061,18 +4249,21 @@ function tplFill(text, L, opts = {}) {
 }
 function rqSubject(L) {
   const t = rqTpl(L);
-  return t.standard ? (L.std_subject != null ? L.std_subject : L.subject) : tplFill(t.subject, L, { subject: true }).replace(/\s+/g, " ");
+  return t.standard ? (L.std_subject != null ? L.std_subject : L.subject) : tplFill(t.subject, L, { subject: true, en: tplIsEn(t) }).replace(/\s+/g, " ");
 }
 // «Шаблон для всех писем» сменился (или письма загружены): fromTemplate — всем письмам этот шаблон; иначе (шаблоны
 // изменили в редакторе) — у писем прежний выбор, удалённый шаблон → «для всех». Текст и тема — у не правленных руками.
-function rqApplyTpl(fromTemplate) {
+// 0.50.0: иностранным (L.en) — свой шаблон по умолчанию (#rq-tpl-en); only — сменить только у русских / английских.
+function rqDefaultTpl(L) { return (L.en && !$("rq-tpl-en-wrap").hidden && $("rq-tpl-en").value) || $("rq-tpl").value; }
+function rqApplyTpl(fromTemplate, only) {
   if (!rq.d) return;
-  const id = $("rq-tpl").value;
-  storageSet("sb.rq.tpl", id);
+  storageSet("sb.rq.tpl", $("rq-tpl").value);
+  if ($("rq-tpl-en").value) storageSet("sb.rq.tpl.en", $("rq-tpl-en").value);
   const ids = new Set(rqTemplates().map((x) => x.id));
   for (const L of rq.d.letters) {
     if (L.std_subject == null) L.std_subject = L.subject;
-    if (fromTemplate || !L.tpl || !ids.has(L.tpl)) rqSetTpl(L, id);
+    const mine = !only || (only === "en" ? L.en : !L.en || $("rq-tpl-en-wrap").hidden);
+    if ((fromTemplate && mine) || !L.tpl || !ids.has(L.tpl)) rqSetTpl(L, rqDefaultTpl(L));
     else {
       if (!L.subjDirty) L.subject = rqSubject(L);
       if (!L.dirty) L.body = rqBody(L);
@@ -4084,13 +4275,20 @@ function fillRqTemplates() {
   const sel = $("rq-tpl");
   const keep = sel.value || storageGet("sb.rq.tpl") || "standard";
   fillSelect(sel, list.map((x) => ({ value: x.id, label: x.name })), list.some((x) => x.id === keep) ? keep : (list[0] || {}).id);
+  // 0.50.0: шаблон для иностранных — виден, если среди писем есть иностранные; по умолчанию — первый английский.
+  const en = $("rq-tpl-en");
+  const keepEn = en.value || storageGet("sb.rq.tpl.en") || "";
+  const firstEn = (list.find(tplIsEn) || {}).id || sel.value;
+  fillSelect(en, list.map((x) => ({ value: x.id, label: x.name + (tplIsEn(x) ? " 🇬🇧" : "") })), list.some((x) => x.id === keepEn) ? keepEn : firstEn);
+  $("rq-tpl-en-wrap").hidden = !((rq.d && rq.d.letters) || []).some((L) => L.supplier_id && L.en);
 }
 
 function rqBody(L) {
   const by = new Map(rq.d.positions.map((p) => [p.n, p]));
-  const lines = L.positions.map((n) => by.get(n)).filter(Boolean).map((p) => p.line).join("\n");
   const t = rqTpl(L);
-  if (!t.standard) return tplFill(t.body, L, { lines, xlsx: L.xlsx !== false });
+  const en = tplIsEn(t);
+  const lines = L.positions.map((n) => by.get(n)).filter(Boolean).map((p) => (en ? rqLineEn(p) : p.line)).join("\n");
+  if (!t.standard) return tplFill(t.body, L, { lines, xlsx: L.xlsx !== false, en });
   // 0.44.0: у каждого письма своё обращение и формулировки (не одинаковые письма — не рассылка для Mail.ru)
   const intro = L.intro != null ? L.intro : rq.d.intro;
   const outro = L.xlsx !== false ? (L.outro_xlsx != null ? L.outro_xlsx : rq.d.outro_xlsx)
@@ -4113,6 +4311,7 @@ function renderRequests() {
     renderJournal();
     return;
   }
+  renderRqGeo("rq-geo");
   renderRqBrands();
   const sup = d.letters.filter((L) => L.supplier_id && rqVisible(L));
   const allSup = d.letters.filter((L) => L.supplier_id).length;
@@ -4156,6 +4355,8 @@ function letterCard(L, can) {
   check.addEventListener("change", () => { L.checked = check.checked; card.classList.toggle("on", L.checked); updateSendButton(); });
   const title = L.supplier_id
     ? el("span", {}, el("b", { text: `${RQ_LEVEL[L.level] || ""} ${L.supplier_name}` }),
+        L.foreign ? el("span", { class: "badge rq-geo-badge", text: `${L.flag || "🌍"} ${L.country || "иностранный"}` + (L.lang ? ` · ${L.lang}` : ""),
+          title: L.en ? "Иностранный поставщик — по умолчанию письмо на английском" : "Иностранный поставщик, переписка на русском" }) : null,
         document.createTextNode(` — ${L.level === "grey" ? "не работаем" : (L.status || "статус не указан").replace(/^Надёжный\.\s*/i, "")}` +
           (L.method ? ` · ${L.method}` : "")))
     : el("b", { text: rq.brands && rq.brands.size ? `Другому адресату (позиции брендов: ${[...rq.brands].join(", ")})` : "Другому адресату (все позиции)" });
@@ -4214,7 +4415,7 @@ function letterTpl(L, can) {
   ed.addEventListener("click", (e) => { e.preventDefault(); openTplEditor(L.tpl); });
   return el("div", { class: "rq-tplbox" },
     el("div", { class: "rq-tplline" }, el("span", { class: "label", text: "Шаблон" }), sel, can ? ed : null),
-    el("div", { class: "rq-tplflags" }, flag("xlsx", "📎 Excel с позициями", "Приложить перечень позиций в Excel"),
+    el("div", { class: "rq-tplflags" }, flag("xlsx", tplIsEn(t) ? "📎 Excel RFQ (на английском)" : "📎 Excel с позициями", "Приложить перечень позиций в Excel"),
       t.attach_requisites || L.req ? flag("req", "📎 реквизиты", "Приложить карточку реквизитов нашего юр. лица") : null),
     (rq.att || []).length ? el("div", { class: "muted small", text: "+ документы ко всем письмам: " + rq.att.map((a) => a.name).join(", ") }) : null,
     attWidget(L, { can, extra: () => rq.att || [], title: "Ещё этому поставщику" }));
@@ -4357,6 +4558,7 @@ async function sendRequests() {
       return { key: L.key, supplier_id: L.supplier_id, supplier_name: L.supplier_name, to: L.to,
         subject: L.subject, body: L.dirty ? L.body : rqBody(L), positions: L.positions,
         template_id: rqTpl(L).standard ? "" : rqTpl(L).id, with_xlsx: L.xlsx !== false, with_requisites: Boolean(L.req),
+        lang: tplIsEn(rqTpl(L)) ? "en" : "ru",
         docs: att.filter((a) => a.src === "folder").map((a) => a.path),
         uploads: att.filter((a) => a.src === "pc").map((a) => upIndex(a.file)) };
     });
@@ -4445,7 +4647,7 @@ function rqPosRows() {
   const thKeys = new Set(((d.threads || rq.threads) || []).map((t) => t.key));
   return (d.positions || []).map((p) => {
     const n = String(p.n);
-    const ours = d.letters.filter((L) => L.supplier_id && (L._all || L.positions).map(String).includes(n));
+    const ours = d.letters.filter((L) => L.supplier_id && rqGeoPass(L) && (L._all || L.positions).map(String).includes(n));
     const reqs = sent.filter((j) => (j.positions || []).map(String).includes(n));
     const answered = reqs.filter((j) => answeredReq.has(j.id) || thKeys.has(thKeyOfRequest(j)));
     const cells = (of.d && of.d.cells && of.d.cells[p.n]) || {};
@@ -4483,6 +4685,7 @@ function renderRqPos() {
   const rows = rqPosRows();
   box.hidden = !rows.length;
   if (!rows.length) return;
+  renderRqGeo("rq-pos-geo");
   const count = (f) => rows.filter((r) => rqPosPass(r, f)).length;
   $("rq-pos-info").textContent = `· позиций ${rows.length} · с нашими поставщиками ${count("ours")} · запрошено ${rows.filter((r) => r.reqs.length).length}` +
     ` · ответили ${count("answered")}`;
@@ -4511,7 +4714,7 @@ function renderRqPos() {
     if (r.ours.length) {
       const best = r.ours.some((L) => L.level === "green") ? "green" : r.ours.every((L) => L.level === "grey") ? "grey" : "yellow";
       ours.append(el("span", { class: "sup-st " + best, text: String(r.ours.length) }), " ",
-        el("span", { class: "small", text: rqNames(r.ours, (L) => L.supplier_name), title: r.ours.map((L) => `${L.supplier_name} — ${L.status || "статус не указан"}`).join("\n") }));
+        el("span", { class: "small", text: rqNames(r.ours, rqSupLabel), title: r.ours.map((L) => `${rqSupLabel(L)} — ${L.status || "статус не указан"}${L.foreign ? ` · ${L.country || "иностранный"}${L.lang ? ", " + L.lang : ""}` : ""}`).join("\n") }));
     } else ours.append(el("span", { class: "muted small", text: "—" }));
     const reqs = el("td", { class: "small" });
     if (r.reqs.length) {
@@ -4571,6 +4774,7 @@ function rqBrandPositions() {
 }
 
 function rqVisible(L) {
+  if (!rqGeoPass(L)) return false;              // 0.50.0: скрытые отбором «российские / иностранные» не отправляются
   if (!rq.brands || !rq.brands.size || !L.supplier_id) return true;
   return L.positions.length > 0;
 }
@@ -4906,7 +5110,8 @@ $("thd-done").addEventListener("click", async () => {
 
 $("rq-send").addEventListener("click", sendRequests);
 $("rq-box").addEventListener("change", updateSendButton);
-$("rq-tpl").addEventListener("change", () => { rqApplyTpl(true); renderRequests(); });
+$("rq-tpl").addEventListener("change", () => { rqApplyTpl(true, "ru"); renderRequests(); });
+$("rq-tpl-en").addEventListener("change", () => { rqApplyTpl(true, "en"); renderRequests(); });
 
 // Редактор шаблонов (0.45.0): общие шаблоны сотрудников клиента; «Стандартный» не правится.
 const tplEd = { list: [], marks: {}, required: [], cur: null };
@@ -5048,6 +5253,7 @@ async function loadOffers() {
     written: Object.values(d.cells).reduce((n, c) => n + Object.values(c).reduce((m, o) => m + o.filter((x) => x.written).length, 0), 0) };
   renderStages();
   renderOffers();
+  if (plData) renderSupplierDocs();      // 0.49.6: в карточках документов — «подтверждено» из предложений
   const busy = d.pending.length || (d.noco_job && ["queued", "running"].includes(d.noco_job.status));
   if (busy) ofTimer = setTimeout(loadOffers, 5000);
 }

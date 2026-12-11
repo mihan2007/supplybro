@@ -110,6 +110,33 @@ SEEDS = [
     },
 ]
 
+# 0.50.0: английский шаблон для иностранных поставщиков. Добавляется и тем клиентам, у кого шаблоны уже есть
+# (LATE_SEEDS — один раз: удалённый не возвращается). Метки те же, страница подставляет их по-английски
+# (шаблон без русских букв — английский: приветствие, позиции, вложение, номер латиницей).
+LATE_SEEDS = [
+    {
+        "seed": "en", "name": "Request for quotation (English)",
+        "subject": "Request for quotation {номер}",
+        "attach_xlsx": 1, "attach_requisites": 0,
+        "body": (
+            "{приветствие}\n\n"
+            "We would like to request your quotation for the following items:\n\n"
+            "{позиции}\n\n"
+            "Please include in your offer:\n"
+            "- Unit price and total price for each item, and the currency.\n"
+            "- Availability and lead time.\n"
+            "- Delivery terms (Incoterms: EXW, FCA, FOB, CIF, DAP…) and shipping cost if not included.\n"
+            "- Payment terms.\n"
+            "- Country of origin, warranty and validity of the offer.\n\n"
+            "If an item is not available, you may offer an equivalent: please list it separately and describe the "
+            "differences. If only partial quantity is available, please indicate it and the lead time for the rest.\n"
+            "{вложение}\n"
+            "Please reply to this e-mail without changing the subject.\n\n"
+            "Thank you!\n\n"
+            "{подпись}"),
+    },
+]
+
 _inited = False
 
 
@@ -128,10 +155,19 @@ def init() -> None:
 
 def _seed(con, client_id: str) -> None:
     """Шаблоны пользователя — один раз на клиента (удалённые не возвращаются)."""
-    have = con.execute("SELECT COUNT(*) FROM mail_templates WHERE client_id=?", (client_id,)).fetchone()[0]
+    now = time.time()
+    # Поздние шаблоны (0.50.0) — по одному разу у каждого клиента, по метке seed (и среди удалённых).
+    for s in LATE_SEEDS:
+        if not con.execute("SELECT 1 FROM mail_templates WHERE client_id=? AND seed=?", (client_id, s["seed"])).fetchone():
+            sort = (con.execute("SELECT MAX(sort) FROM mail_templates WHERE client_id=?", (client_id,)).fetchone()[0] or 0) + 1
+            con.execute("INSERT INTO mail_templates (client_id, name, subject, body, attach_xlsx, attach_requisites, "
+                        "sort, seed, created_by, created_at, updated_by, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+                        (client_id, s["name"], s["subject"], s["body"], s["attach_xlsx"], s["attach_requisites"],
+                         max(sort, len(SEEDS) + 1), s["seed"], "", now, "", now))
+    have = con.execute("SELECT COUNT(*) FROM mail_templates WHERE client_id=? AND seed NOT IN (%s)"
+                       % ",".join("?" * len(LATE_SEEDS)), (client_id, *[s["seed"] for s in LATE_SEEDS])).fetchone()[0]
     if have:
         return
-    now = time.time()
     for i, s in enumerate(SEEDS, 1):
         con.execute("INSERT INTO mail_templates (client_id, name, subject, body, attach_xlsx, attach_requisites, sort, "
                     "seed, created_by, created_at, updated_by, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",

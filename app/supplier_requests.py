@@ -251,9 +251,28 @@ def subject_of(internal: str, title: str) -> str:
     return f"Запрос цен {internal}" + (f": {t}" if t else "")
 
 
-def xlsx_bytes(internal: str, positions: list[dict]) -> bytes:
+# Единицы измерения для английского запроса (0.50.0).
+UNITS_EN = {"шт": "pcs", "шт.": "pcs", "штука": "pcs", "штук": "pcs", "компл": "set", "компл.": "set", "комплект": "set",
+            "к-т": "set", "м": "m", "м.": "m", "метр": "m", "кг": "kg", "кг.": "kg", "г": "g", "л": "l", "литр": "l",
+            "уп": "pack", "уп.": "pack", "упак": "pack", "упак.": "pack", "упаковка": "pack", "пара": "pair",
+            "пар": "pair", "рул": "roll", "рул.": "roll", "рулон": "roll", "бухта": "coil", "м2": "m²", "м²": "m²",
+            "м3": "m³", "м³": "m³", "т": "t", "тонна": "t", "лист": "sheet", "ед": "unit", "ед.": "unit", "усл. ед.": "unit"}
+
+
+def unit_en(unit: str) -> str:
+    u = str(unit or "").strip()
+    return UNITS_EN.get(u.lower(), u)
+
+
+def xlsx_name(internal: str, lang: str = "ru") -> str:
+    return f"RFQ {latin_tag(internal)}.xlsx" if lang == "en" else f"Запрос цен {internal}.xlsx"
+
+
+def xlsx_bytes(internal: str, positions: list[dict], lang: str = "ru") -> bytes:
     from openpyxl import Workbook
     from openpyxl.styles import Alignment, Font, PatternFill
+    if lang == "en":
+        return _xlsx_en(internal, positions)
     wb = Workbook()
     ws = wb.active
     ws.title = "Запрос цен"
@@ -279,6 +298,48 @@ def xlsx_bytes(internal: str, positions: list[dict]) -> bytes:
         for col in range(7, 12):
             ws.cell(ws.max_row, col).fill = fill
     for col, w in zip("ABCDEFGHIJK", (6, 55, 24, 18, 8, 8, 16, 10, 20, 16, 28)):
+        ws.column_dimensions[col].width = w
+    for row in ws.iter_rows(min_row=4):
+        for c in row:
+            c.alignment = Alignment(wrap_text=True, vertical="top")
+    ws.freeze_panes = "A4"
+    buf = io.BytesIO()
+    wb.save(buf)
+    return buf.getvalue()
+
+
+def _qty(value):
+    try:
+        q = float(str(value).replace(",", ".")) if value else None
+        return int(q) if q is not None and q.is_integer() else q
+    except ValueError:
+        return value
+
+
+def _xlsx_en(internal: str, positions: list[dict]) -> bytes:
+    """Запрос цен на английском (RFQ) для иностранных поставщиков (0.50.0). Наименования — как в спецификации."""
+    from openpyxl import Workbook
+    from openpyxl.styles import Alignment, Font, PatternFill
+    wb = Workbook()
+    ws = wb.active
+    ws.title = "RFQ"
+    head = ["No.", "Description", "Brand / model / part No.", "Manufacturer", "Qty", "Unit",
+            "Unit price", "Currency", "Lead time / availability", "Delivery terms (Incoterms)", "Country of origin",
+            "Comment (alternative etc.)"]
+    ws.append([f"Request for quotation {latin_tag(internal)}"])
+    ws["A1"].font = Font(bold=True, size=12)
+    ws.append(["Please fill in the yellow columns. Descriptions are given as in the original specification."])
+    ws.append(head)
+    fill = PatternFill("solid", fgColor="FFF2CC")
+    for c in ws[3]:
+        c.font = Font(bold=True)
+        c.alignment = Alignment(wrap_text=True, vertical="top")
+    for p in positions:
+        ws.append([p["n"], p["name"], p["brand"], p["maker"], _qty(p["qty"]), unit_en(p["unit"]),
+                   None, None, None, None, None, None])
+        for col in range(7, 13):
+            ws.cell(ws.max_row, col).fill = fill
+    for col, w in zip("ABCDEFGHIJKL", (6, 55, 26, 18, 8, 8, 14, 10, 20, 20, 16, 28)):
         ws.column_dimensions[col].width = w
     for row in ws.iter_rows(min_row=4):
         for c in row:
@@ -361,6 +422,9 @@ def drafts(*, client_id: str, base_id: str, internal: str, title: str, rows: lis
         letters.append({
             "key": "s" + e["id"], "supplier_id": e["id"], "supplier_name": s["name"], "level": s["level"],
             "status": s["status"], "method": s["method"], "site": s["site"], "brands": e["brands"], "strong": e["strong"],
+            # 0.50.0: иностранный поставщик — страна, язык, флаг; en — писать по-английски.
+            "country": s.get("country", ""), "lang": s.get("lang", ""), "foreign": bool(s.get("foreign")),
+            "en": bool(s.get("en")), "flag": s.get("flag", ""),
             # 0.33.1: ничего не отмечено заранее — с почтами из NocoDB адрес есть почти у всех (К947: 146 из 150),
             # и одно нажатие «Отправить» ушло бы всем. Выбор — фильтром брендов и «выбрать всех с адресом».
             "to": email, "emails": base_emails, "checked": False,
@@ -383,6 +447,7 @@ def drafts(*, client_id: str, base_id: str, internal: str, title: str, rows: lis
         if r.get("n") in by_n:
             pos_brands[r["n"]] = [b["brand"] for b in r.get("brands", [])]
     return {"positions": positions, "letters": letters, "pos_brands": pos_brands, "signature": signature, "intro": INTRO,
+            "internal_latin": latin_tag(internal),
             "outro_xlsx": outro(signature, True), "outro_plain": outro(signature, False),
             "limits": {"per_click": MAX_LETTERS, "per_hour": HOURLY_LIMIT, "pause": list(SEND_PAUSE)}}
 
@@ -431,7 +496,8 @@ def send(*, owner: str, user: dict | None, client_id: str, base_id: str, record_
         full_subject = subject if f"[{tag}]" in subject else f"{subject} [{tag}]"
         attach = []
         if L.get("with_xlsx", with_xlsx) and pos:
-            attach.append((f"Запрос цен {internal}.xlsx", xlsx_bytes(internal, pos),
+            lang = "en" if L.get("lang") == "en" else "ru"          # 0.50.0: английский шаблон — RFQ на английском
+            attach.append((xlsx_name(internal, lang), xlsx_bytes(internal, pos, lang),
                            "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"))
         if L.get("with_requisites"):                 # реквизиты по шаблону письма (0.45.0, с 0.45.2 — у письма)
             attach.extend(extra_attachments or [])

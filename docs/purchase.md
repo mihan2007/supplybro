@@ -55,6 +55,10 @@
   localStorage `sb.of.sup`), колонка «Лучшая подтверждённая» (`ofConfirmedPick` / `ofConfCell`: min подтверждённых,
   иначе `best`). «Подтверждено» — `offers.confirm`, `/offers/confirm`, поля `confirmed*` в `offers.json` cells; на
   NocoDB не влияет. Переключатель `#of-view` (localStorage `sb.of.view`: prices | suppliers).
+- Подтверждение в карточке документа (0.49.6): галочки строк (`plConfSel`), «Подтвердить выбранные» / «Снять
+  подтверждение» / «…со всего документа» → `/offers/confirm` с `items` (`offers.confirm_many`); строка подтверждённой
+  цены — зелёная (`tr.pl-conf`), колонка «Подтверждено» (кто, когда), шпаргалка цветов `plLegend` над карточками.
+  Переход от цены к документу — `ofShowDoc` (0.49.5).
 
 ## Поставщики и бренды
 

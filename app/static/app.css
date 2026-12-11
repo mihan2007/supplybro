@@ -924,3 +924,38 @@ body.no-purchase .of-drop { display: none; }
 @keyframes pl-flash { from { background: color-mix(in srgb, var(--accent) 22%, var(--panel)); } }
 .pl-flash, .pl-flash > td { animation: pl-flash 2.5s ease-out; }
 .of-supname.of-doclink { font-weight: 600; word-break: break-word; }
+
+/* 0.49.6: подтверждение в карточке документа поставщика — галочки, цвет строки, шпаргалка */
+.pl-pick { width: 56px; text-align: center; }
+.pl-table tr.pl-conf > td { background: color-mix(in srgb, var(--ok) 14%, var(--panel)); }
+.pl-legend { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; }
+.pl-legend-item { display: inline-flex; align-items: center; gap: 5px; }
+.pl-swatch { display: inline-block; width: 14px; height: 14px; border-radius: 3px; border: 1px solid var(--line); }
+.pl-swatch.conf { background: color-mix(in srgb, var(--ok) 14%, var(--panel)); }
+.pl-swatch.none { background: var(--panel); }
+.pl-actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+
+/* 0.50.0: российские / иностранные поставщики */
+.rq-geo { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin: 4px 0; }
+.rq-geo-badge { margin-left: 6px; background: color-mix(in srgb, var(--accent) 12%, var(--panel)); color: var(--text);
+  font-weight: 400; }
+
+/* 0.50.1: расхождения позиции конкурса и строки документа */
+.df-ok { background: color-mix(in srgb, var(--ok) 18%, transparent); border-radius: 3px; padding: 0 2px; }
+.df-bad { background: color-mix(in srgb, var(--bad) 20%, transparent); color: var(--bad); border-radius: 3px; padding: 0 2px; font-weight: 600; }
+.df-miss { color: var(--bad); margin-top: 3px; }
+
+/* 0.50.2: подпись колонки выбора в карточке документа */
+.pl-pick-h { display: inline-flex; flex-direction: column; align-items: center; gap: 2px; font-weight: 400; cursor: pointer; }
+
+/* 0.50.3: подсказка над таблицей и выбранные для подтверждения строки */
+.pl-pick-hint { background: color-mix(in srgb, var(--accent) 8%, var(--panel)); border: 1px solid color-mix(in srgb, var(--accent) 25%, var(--line));
+  border-radius: 6px; padding: 6px 10px; }
+.pl-pick-h span { line-height: 1.2; hyphens: manual; }
+.pl-table tr.pl-picked > td { box-shadow: inset 0 0 0 9999px color-mix(in srgb, var(--accent) 8%, transparent); }
+.pl-table tr.pl-picked > td.pl-pick { box-shadow: inset 3px 0 0 var(--accent), inset 0 0 0 9999px color-mix(in srgb, var(--accent) 8%, transparent); }
+
+/* 0.50.4: колонка «NocoDB» в карточке документа — пометка, а не галочка */
+.pl-noco { display: inline-block; white-space: nowrap; font-size: 11px; padding: 1px 7px; border-radius: 999px; cursor: default;
+  background: color-mix(in srgb, var(--warn-bg) 70%, var(--panel)); color: var(--muted); border: 1px solid var(--line); }
+.pl-noco.done { background: color-mix(in srgb, var(--ok) 16%, var(--panel)); color: var(--text); }
