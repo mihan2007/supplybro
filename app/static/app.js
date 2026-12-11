@@ -2592,7 +2592,7 @@ function pricelistCard(f) {
         if ((m.problems || []).length) kind.append(" ", el("span", { class: "badge bad", text: "⚠ " + m.problems.join("; ") }));
         if (m.quote === "loose" || m.quote === "none") kind.append(" ", el("span", { class: "badge bad", text: "⚠ фрагмент не найден в документе дословно" }));
         if (m.note) kind.append(el("div", { class: "muted small", text: m.note }));
-        body.append(el("tr", {}, el("td", {}, cb), el("td", { class: "num", text: m.pos }),
+        body.append(el("tr", { "data-pos": String(m.pos) }, el("td", {}, cb), el("td", { class: "num", text: m.pos }),
           el("td", {}, el("div", { text: m.name }), el("div", { class: "muted small", text: [m.qty, m.unit].filter(Boolean).join(" ") + (m.nmc ? " · НМЦ " + rub(m.nmc) : "") })),
           el("td", { class: "pl-line", title: `Строка ${m.line_no}: ${m.line}` }, m.text || m.line),
           price, el("td", { class: "num" }, ratioBadge(m.price_rub, m.nmc)), kind));
@@ -5290,7 +5290,10 @@ function ofSupLine(r, s, o) {
   }
   if (open) {
     const f = s.files.find((x) => x.id === o.file_id) || {};
-    box.append(el("div", { class: "of-supname", text: s.name, title: [f.name, f.mail ? "письмо от " + f.mail.from : ""].filter(Boolean).join("\n") }),
+    const nm = el("button", { class: "of-supname of-doclink", type: "button", text: s.name,
+      title: [f.name, f.mail ? "письмо от " + f.mail.from : "", "Щелчок — показать документ ниже"].filter(Boolean).join("\n") });
+    nm.addEventListener("click", () => ofShowDoc(o.file_id, r.n));
+    box.append(nm,
       el("div", { class: "muted", text: s.vat && s.vat !== "не указано" ? s.vat : "НДС не указан" }));
     if (of.d.can_write && o.price_rub) {
       const c = el("button", { class: "of-reveal", type: "button", text: o.confirmed ? "✔ подтверждена · снять" : "отметить «подтверждена»" });
@@ -5299,6 +5302,36 @@ function ofSupLine(r, s, o) {
     }
   }
   return box;
+}
+
+// 0.49.5: от цены — к карточке документа поставщика внизу «Закупки» (раскрыть, прокрутить, подсветить строку позиции).
+function ofShowDoc(fileId, pos) {
+  const card = plCards.get(fileId);
+  if (!card) return toast("Документ этой цены не найден в «Документах поставщиков»", true);
+  if ($("op-dlg").open) $("op-dlg").close();
+  $("of-docs").open = true;
+  const row = pos !== undefined ? card.querySelector(`tr[data-pos="${CSS.escape(String(pos))}"]`) : null;
+  requestAnimationFrame(() => {
+    card.scrollIntoView({ behavior: "smooth", block: "start" });
+    if (row) {
+      const wrap = row.closest(".table-wrap");
+      if (wrap) wrap.scrollTop = Math.max(0, row.offsetTop - wrap.clientHeight / 3);
+    }
+  });
+  for (const n of [card, row]) {
+    if (!n) continue;
+    n.classList.remove("pl-flash");
+    void n.offsetWidth;
+    n.classList.add("pl-flash");
+    setTimeout(() => n.classList.remove("pl-flash"), 2600);
+  }
+}
+
+function opDocLink(o, pos) {
+  const b = el("button", { class: "of-doclink", type: "button", text: (o.manual ? "✍ " : "📄 ") + o.file,
+    title: "Показать документ в «Документах поставщиков»" });
+  b.addEventListener("click", () => ofShowDoc(o.file_id, pos));
+  return el("div", {}, b);
 }
 
 function ofConfirm(r, o, confirmed) {
@@ -5399,7 +5432,7 @@ function offerCell(p, s, best) {
   const over = p.nmc && o.price_rub && o.price_rub > p.nmc;
   const can = of.d.can_write && !o.written && o.price_rub;
   const cls = ["of-cell", isBest ? "best" : "", over ? "over" : "", o.warn.length ? "warn" : "", o.written ? "written" : "",
-    o.selected && !o.written ? "sel" : "", can ? "pick" : ""].filter(Boolean).join(" ");
+    o.selected && !o.written ? "of-sel" : "", can ? "pick" : ""].filter(Boolean).join(" ");
   const td = el("td", { class: cls, title: can ? (o.selected ? "Щелчок — снять отметку" : "Щелчок — отметить для записи в NocoDB") : null });
   const line = el("div", { class: "of-price" });
   if (can || o.selected) line.append(el("span", { class: "of-mark", text: o.selected && !o.written ? "☑" : "☐" }));
@@ -5490,7 +5523,7 @@ function renderOpDlg() {
       const tr = el("tr", { class: [best && best.supplier === s.key && main ? "op-best" : "", o.selected && !o.written ? "op-sel" : ""].filter(Boolean).join(" ") || null },
         el("td", {}, el("b", { text: s.name }), el("div", { class: "muted small", text: s.vat && s.vat !== "не указано" ? s.vat : "НДС не указан" })),
         price, el("td", { class: "num" }, ratioBadge(o.price_rub, p.nmc)),
-        el("td", { class: "small" }, el("div", { text: (o.manual ? "✍ " : "📄 ") + o.file }), o.text ? el("div", { class: "muted", text: `«${o.text}»` + (o.line_no ? ` (строка ${o.line_no})` : "") }) : null),
+        el("td", { class: "small" }, opDocLink(o, p.n), o.text ? el("div", { class: "muted", text: `«${o.text}»` + (o.line_no ? ` (строка ${o.line_no})` : "") }) : null),
         el("td", { class: "small" + (o.warn.length ? " warn-text" : "") }, ...(o.warn.length ? o.warn.map((w) => el("div", { text: "⚠ " + w })) : [el("span", { class: "muted", text: "—" })]),
           o.note ? el("div", { class: "muted", text: o.note }) : null),
         el("td", { class: "small", text: status }), tdAct);
