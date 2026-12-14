@@ -2711,10 +2711,9 @@ function pricelistCard(f) {
             "снять — так же, кнопкой «Снять подтверждение». На запись в NocoDB не влияет.")));
       }
       box.append(el("div", { class: "table-wrap pl-wrap" }, el("table", { class: "pl-table" }, el("thead", {}, head), body)));
-      // Запись в NocoDB — из таблицы «Предложения поставщиков» (сравнение с другими поставщиками, комментарии).
-      const toOffers = el("a", { class: "btn small", href: "#offers", text: "Сравнить и записать — «Предложения поставщиков» →" });
-      toOffers.addEventListener("click", (e) => { e.preventDefault(); goTo("offers"); });
-      const actions = el("div", { class: "pl-actions" }, toOffers);
+      // Запись в NocoDB — из таблицы «Предложения поставщиков». 0.50.5: ссылка «Сравнить и записать» убрана —
+      // стояла рядом с кнопками подтверждения и читалась как действие над отмеченными строками.
+      const actions = el("div", { class: "pl-actions" });
       if (canConf && pickable.length) {
         const doConf = (positions, confirmed) => {
           if (!positions.length) return toast("Отметьте галочками позиции слева", true);
