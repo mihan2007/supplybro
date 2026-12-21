@@ -1815,9 +1815,10 @@ function supplierList(items) {
     if ((s.problems || []).length) line.append(" ", el("span", { class: "badge bad", text: "⚠", title: s.problems.join("; ") }));
     const tail = [];
     if (s.currency && s.currency !== "RUB" && s.price) tail.push(`${s.price} ${s.currency}`);
-    if (s.vat && s.vat !== "не указано") tail.push(s.vat);
+    if (s.vat && s.vat !== "не указано") tail.push(s.vat_label || s.vat);
     tail.push(s.source === "NocoDB" ? "NocoDB" : s.in_noco || s.written ? "в NocoDB" : "не записано");
     line.append(el("span", { class: "muted", text: " · " + tail.join(" · ") }));
+    if (s.source !== "NocoDB" && s.vat_known === false) line.append(" ", vatTag("", false));
     box.append(line);
   }
   return box;
@@ -2519,6 +2520,18 @@ function plDiffCells(m) {
   return [posTd, docTd];
 }
 
+// НДС строки документа (0.52.0): как у документа — серым, отличается или выставлен вручную — обычным, нет — красным.
+function plVatCell(f, m) {
+  const v = m.vat_eff || f.vat_eff || { known: false };
+  const same = f.vat_eff && v.known && f.vat_eff.known && v.label === f.vat_eff.label && v.src !== "вручную";
+  const td = el("td", { class: "small pl-vat" + (same ? " muted" : "") });
+  td.append(vatTag(v.label, v.known, vatSrcText(v)));
+  if (v.src === "вручную") td.append(el("div", { class: "muted", text: "вручную" }));
+  else if (v.src === "строка документа") td.append(el("div", { class: "muted", text: "в строке" }));
+  td.append(" ", vatEditBtn(vatDocCtx(f, [String(m.pos)]), "✎"));
+  return td;
+}
+
 // Шпаргалка цветов строк в карточках документов (0.49.6).
 function plLegend() {
   const chip = (cls, text) => el("span", { class: "pl-legend-item" }, el("span", { class: "pl-swatch " + cls }), text);
@@ -2615,6 +2628,84 @@ function fmtWhen(ts) {
   return ts ? new Date(ts * 1000).toLocaleString("ru-RU", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" }) : "";
 }
 
+
+// ---------- НДС предложения (0.52.0) ----------
+// Пользователь 21.12.2026: «выставить НДС для предложения — как для всех позиций, так и для всего; НДС прочитать из КП
+// или письма; если нет — предупреждение везде, где фигурирует предложение этого поставщика».
+const VAT_UNKNOWN_TITLE = "В КП и в письме поставщика НДС не найден. Уточните у поставщика и выставьте вручную (кнопка «НДС ✎»): " +
+  "пока НДС неизвестен, цену нельзя честно сравнивать с другими.";
+function vatTag(label, known, title) {
+  if (!known) return el("span", { class: "vat-tag bad", text: "⚠ НДС не указан", title: VAT_UNKNOWN_TITLE + (title ? "\n" + title : "") });
+  return el("span", { class: "vat-tag", text: label, title: title || null });
+}
+function vatSrcText(v) {
+  if (!v || !v.known) return "";
+  if (v.src === "вручную") return `НДС выставлен вручную${v.by ? " — " + v.by : ""}${v.at ? ", " + fmtWhen(v.at) : ""}`;
+  return v.src ? "НДС взят из: " + v.src : "";
+}
+function vatEditBtn(ctx, text) {
+  const b = el("button", { class: "of-cm need-purchase vat-btn", type: "button", title: "Выставить НДС", text: text || "НДС ✎" });
+  b.addEventListener("click", (e) => { e.stopPropagation(); e.preventDefault(); openVatDlg(ctx); });
+  return b;
+}
+let vatCtx = null;
+function openVatDlg(ctx) {
+  vatCtx = ctx;
+  const cur = ctx.cur || {};
+  $("vat-title").textContent = ctx.title || "НДС предложения";
+  $("vat-what").textContent = ctx.what || "";
+  $("vat-found").textContent = ctx.found || "";
+  $("vat-found").hidden = !ctx.found;
+  $("vat-kind").value = cur.known ? cur.vat : "с НДС";
+  $("vat-rate").value = cur.known ? (cur.rate === null || cur.rate === undefined ? "" : String(cur.rate)) : "22";
+  if ($("vat-rate").selectedIndex < 0) $("vat-rate").value = "";
+  $("vat-all-wrap").hidden = !ctx.doc;
+  $("vat-all").checked = true;
+  $("vat-reset").hidden = !ctx.canReset;
+  $("vat-rate-wrap").hidden = $("vat-kind").value === "НДС не облагается";
+  setStatus("vat-status", "");
+  $("vat-go").disabled = false;
+  $("vat-dlg").showModal();
+}
+async function vatSend(reset) {
+  const t = currentTender();
+  if (!t || !vatCtx) return;
+  const body = { items: vatCtx.items, vat: reset ? "" : $("vat-kind").value, rate: reset ? "" : $("vat-rate").value,
+    all_positions: Boolean(vatCtx.doc && $("vat-all").checked) };
+  $("vat-go").disabled = true;
+  setStatus("vat-status", "Сохраняю…");
+  try {
+    await api(clientPath("/pricelists/vat"), { folder: t.folder }, jsonPost(body));
+  } catch (err) {
+    setStatus("vat-status", "Не получилось: " + err.message, true);
+    $("vat-go").disabled = false;
+    return;
+  }
+  $("vat-dlg").close();
+  toast(reset ? "НДС — как найден в документе" : "НДС выставлен: " + $("vat-kind").value + ($("vat-kind").value !== "НДС не облагается" && $("vat-rate").value ? " " + $("vat-rate").value + " %" : ""));
+  plData = null;
+  await loadOffers();
+  loadPriceSummary();
+}
+$("vat-close").addEventListener("click", () => $("vat-dlg").close());
+$("vat-kind").addEventListener("change", () => { $("vat-rate-wrap").hidden = $("vat-kind").value === "НДС не облагается"; });
+$("vat-form").addEventListener("submit", (ev) => { ev.preventDefault(); vatSend(false); });
+$("vat-reset").addEventListener("click", () => vatSend(true));
+// Окно НДС для документа целиком / для его позиций.
+function vatDocCtx(f, positions) {
+  const ms = (f.matches || []).filter((m) => !positions || positions.includes(String(m.pos)));
+  const one = positions && positions.length === 1 ? ms[0] : null;
+  const v = one ? one.vat_eff : f.vat_eff;
+  const found = [f.vat_text ? `В документе: «${f.vat_text}»` : "", vatSrcText(v)].filter(Boolean).join(" · ");
+  return positions
+    ? { title: positions.length === 1 ? `НДС · № ${positions[0]}` : `НДС · позиций: ${positions.length}`, items: positions.map((pos) => ({ file: f.id, pos })),
+        what: `«${f.name}» — только ${positions.length === 1 ? "эта позиция" : "выбранные позиции"}; у остальных — НДС документа.`,
+        cur: v, found, canReset: ms.some((m) => m.vat_eff && m.vat_eff.src === "вручную") }
+    : { title: "НДС предложения", items: [{ file: f.id }], doc: true, cur: v, found,
+        what: `«${f.name}» — для всего предложения.`,
+        canReset: (f.vat_eff && f.vat_eff.src === "вручную") || (f.matches || []).some((m) => m.vat_eff && m.vat_eff.src === "вручную") };
+}
+
 function pricelistCard(f) {
   const t = currentTender();
   const box = el("div", { class: "msg pricelist" });
@@ -2636,14 +2727,21 @@ function pricelistCard(f) {
     const mailWho = f.mail ? (f.mail.supplier || f.mail.from_name || f.mail.from || "") : "";
     const facts = [f.supplier ? "Поставщик: " + f.supplier + (f.supplier_inn ? ` (ИНН ${f.supplier_inn})` : "")
       : mailWho ? `Поставщик: ${mailWho} (по письму — в документе название не указано)` : "Поставщик не указан в документе — запишется именем файла",
-      f.vat && f.vat !== "не указано" ? "цены " + f.vat : "НДС не указан",
       `найдено позиций: ${ms.length} из ${f.positions_total || (plData && plData.positions) || "?"}`];
     if (f.doc_date) facts.push("от " + f.doc_date);
     if (f.usd !== undefined) facts.push("≈ " + usd(f.usd));
     const factsBox = el("div", { class: "pl-status ok", text: facts.join(" · ") });
     factsBox.append(" ", supEditBtn({ file: f.id, name: f.supplier || "", inn: f.supplier_inn || "",
       model: f.supplier_model && f.supplier_model.name !== f.supplier ? [f.supplier_model.name] : [], edited: f.supplier_edit, files: 1 }));
+    const fv = f.vat_eff || { known: false };
+    factsBox.append(" · ", vatTag(fv.known && !f.vat_mixed ? "цены " + fv.label : fv.known ? "НДС разный по позициям" : "", fv.known,
+      [f.vat_text ? `«${f.vat_text}»` : "", vatSrcText(fv)].filter(Boolean).join("\n")), " ", vatEditBtn(vatDocCtx(f)));
     box.append(factsBox);
+    if (!fv.known || (ms.some((m) => m.vat_eff && !m.vat_eff.known))) {
+      box.append(el("div", { class: "notice bad small vat-warn" }, el("b", { text: "⚠ НДС не указан" }),
+        document.createTextNode(" ни в документе, ни в письме поставщика" + (fv.known ? " — у части позиций" : "") +
+          ". Уточните у поставщика и выставьте кнопкой «НДС ✎» — на весь документ или на позиции (галочки слева → «НДС для выбранных»).")));
+    }
     for (const n of f.notes || []) box.append(el("div", { class: "muted small", text: n }));
     if (!ms.length) {
       box.append(el("div", { class: "muted", text: "Позиций конкурса в документе не найдено." }));
@@ -2666,7 +2764,7 @@ function pricelistCard(f) {
       // 0.50.2: подписи колонок — галочки выбора и отметка NocoDB рядом путали.
       const head = el("tr", {}, el("th", { class: "pl-pick", title: "Выбрать позиции, чтобы подтвердить или снять подтверждение" },
           el("label", { class: "pl-pick-h" }, all, el("span", { class: "small", text: "✔ для подтверж\u00addения" }))),
-        ...[["NocoDB", "«⏳ к записи» — отмечена к записи в NocoDB, «записана» — уже в базе. Только показывает: отмечать — щелчком по цене в «Предложениях поставщиков»"], ["№"], ["Позиция конкурса"], ["Строка документа"], ["Цена за ед."], ["К НМЦ"], ["Совпадение"], ["Подтверждено"]]
+        ...[["NocoDB", "«⏳ к записи» — отмечена к записи в NocoDB, «записана» — уже в базе. Только показывает: отмечать — щелчком по цене в «Предложениях поставщиков»"], ["№"], ["Позиция конкурса"], ["Строка документа"], ["Цена за ед."], ["НДС", "НДС этой цены: как в документе / письме или выставлен вручную. Щелчок — выставить для позиции"], ["К НМЦ"], ["Совпадение"], ["Подтверждено"]]
           .map(([h, t]) => el("th", { text: h, title: t || null })));
       const body = el("tbody");
       const rowBoxes = [];
@@ -2700,7 +2798,7 @@ function pricelistCard(f) {
         body.append(el("tr", { "data-pos": String(m.pos), class: [oc && oc.confirmed ? "pl-conf" : "", csel.has(String(m.pos)) ? "pl-picked" : ""].filter(Boolean).join(" ") || null },
           el("td", { class: "pl-pick" }, pick), el("td", {}, cb), el("td", { class: "num", text: m.pos }),
           ...plDiffCells(m),
-          price, el("td", { class: "num" }, ratioBadge(m.price_rub, m.nmc)), kind, confTd));
+          price, plVatCell(f, m), el("td", { class: "num" }, ratioBadge(m.price_rub, m.nmc)), kind, confTd));
       }
       // 0.50.3: что делать галочками — строкой над таблицей (пользователь: «покажем, для чего эти галочки»).
       if (canConf && pickable.length) {
@@ -2723,10 +2821,13 @@ function pricelistCard(f) {
         };
         const bOk = el("button", { class: "btn small", type: "button" });
         const bOff = el("button", { class: "btn small ghost", type: "button" });
+        const bVat = el("button", { class: "btn small ghost need-purchase", type: "button", title: "Выставить НДС отмеченным позициям" });
+        bVat.addEventListener("click", () => openVatDlg(vatDocCtx(f, [...csel])));
         const sync = () => {
           bOk.textContent = `✔ Подтвердить выбранные (${csel.size})`;
           bOff.textContent = `Снять подтверждение (${csel.size})`;
-          bOk.disabled = bOff.disabled = !csel.size;
+          bVat.textContent = `НДС для выбранных (${csel.size})`;
+          bOk.disabled = bOff.disabled = bVat.disabled = !csel.size;
           all.checked = pickable.length > 0 && csel.size === pickable.length;
           all.indeterminate = csel.size > 0 && csel.size < pickable.length;
         };
@@ -2742,7 +2843,7 @@ function pricelistCard(f) {
         bOk.addEventListener("click", () => doConf([...csel], true));
         bOff.addEventListener("click", () => doConf([...csel], false));
         sync();
-        actions.append(bOk, bOff);
+        actions.append(bOk, bOff, bVat);
         if (confN) {
           const bAllOff = el("button", { class: "btn small ghost", type: "button", text: `Снять подтверждение со всего документа (${confN})` });
           bAllOff.addEventListener("click", () => doConf(ms.filter((m) => (cells.get(String(m.pos)) || {}).confirmed).map((m) => String(m.pos)), false));
@@ -4650,9 +4751,11 @@ function rqPosRows() {
     const reqs = sent.filter((j) => (j.positions || []).map(String).includes(n));
     const answered = reqs.filter((j) => answeredReq.has(j.id) || thKeys.has(thKeyOfRequest(j)));
     const cells = (of.d && of.d.cells && of.d.cells[p.n]) || {};
-    const prices = Object.values(cells).map((list) => list[0] && list[0].price_rub).filter(Boolean);
+    const firsts = Object.values(cells).map((list) => list[0]).filter((o) => o && o.price_rub);
+    const prices = firsts.map((o) => o.price_rub);
+    const minO = firsts.slice().sort((a, b) => a.price_rub - b.price_rub)[0];
     const status = prices.length ? "price" : answered.length ? "answered" : reqs.length ? "wait" : ours.length ? "notreq" : "none";
-    return { ...p, n, ours, reqs, answered, offers: prices.length, min: prices.length ? Math.min(...prices) : null, status };
+    return { ...p, n, ours, reqs, answered, offers: prices.length, min: prices.length ? Math.min(...prices) : null, minNoVat: Boolean(minO && !minO.vat_known), status };
   });
 }
 
@@ -4733,6 +4836,7 @@ function renderRqPos() {
       }
     } else ans.append(el("span", { class: "muted", text: "—" }));
     const price = el("td", { class: "small", text: r.min ? rub(r.min) + (r.offers > 1 ? ` · предл. ${r.offers}` : "") : "—" });
+    if (r.minNoVat) price.append(" ", vatTag("", false));
     const [stText, stCls] = RQ_POS_STATUS[r.status];
     return el("tr", { "data-n": r.n }, can ? el("td", {}, cb) : null, el("td", { text: r.n }), pos, ours, reqs, ans, price,
       el("td", {}, el("span", { class: "rq-st " + stCls, text: stText })));
@@ -5387,7 +5491,8 @@ function renderOffers() {
       const src = [mails ? `📧 ${mails}` : "", docs ? `📎 ${docs}` : ""].filter(Boolean).join(" ");
       const h = th("s:" + s.key, s.name, "of-sup");
       h.title = s.files.map((f) => `${f.name} · ${fmtWhen(f.at)}` + (f.mail ? ` · письмо от ${f.mail.from}` : "")).join("\n");
-      h.append(el("div", { class: "muted small", text: [src, s.vat && s.vat !== "не указано" ? s.vat : "НДС не указан"].filter(Boolean).join(" · ") }),
+      h.append(el("div", { class: "muted small" }, src ? src + " · " : "", vatTag(s.vat, s.vat_known, s.files.map((x) => `${x.name}: ${x.vat}`).join("\n")),
+        " ", vatEditBtn(ofSupVatCtx(s))),
         ofCommentBtn("supplier:" + s.key, "поставщик " + s.name), supEditBtn({ key: s.key, name: s.name, inn: s.inn,
           model: s.model, edited: s.edited, files: s.files.length }));
       return h;
@@ -5498,8 +5603,8 @@ function ofSupLine(r, s, o) {
     const nm = el("button", { class: "of-supname of-doclink", type: "button", text: s.name,
       title: [f.name, f.mail ? "письмо от " + f.mail.from : "", "Щелчок — показать документ ниже"].filter(Boolean).join("\n") });
     nm.addEventListener("click", () => ofShowDoc(o.file_id, r.n));
-    box.append(nm,
-      el("div", { class: "muted", text: s.vat && s.vat !== "не указано" ? s.vat : "НДС не указан" }));
+    box.append(nm);
+    if (o.vat_known) box.append(el("div", { class: "muted" }, vatTag(o.vat, true, vatSrcText(o.vat_eff))));   // «⚠ НДС не указан» — уже в ячейке
     if (of.d.can_write && o.price_rub) {
       const c = el("button", { class: "of-reveal", type: "button", text: o.confirmed ? "✔ подтверждена · снять" : "отметить «подтверждена»" });
       c.addEventListener("click", () => ofConfirm(r, o, !o.confirmed));
@@ -5652,11 +5757,13 @@ function offerCell(p, s, best) {
   if (o.confirmed) facts.push("✔ подтверждена");
   if (!o.written && o.selected) facts.push("⏳ не в NocoDB");
   if (o.currency && o.currency !== "RUB" && o.price) facts.push(`${o.price} ${o.currency}`);
+  if (o.vat_known) facts.push(o.vat);
   if (offers.length > 1) facts.push(`ещё ${offers.length - 1}`);
   const cm = ofComments(`cell:${o.file_id}|${p.n}`).length;
   if (cm) facts.push(`💬 ${cm}`);
   if (facts.length) td.append(el("div", { class: "muted small", text: facts.join(" · ") }));
   if (o.warn.length) td.append(el("div", { class: "small warn-text", title: o.warn.join("\n"), text: "⚠ " + o.warn[0] + (o.warn.length > 1 ? ` (+${o.warn.length - 1})` : "") }));
+  if (!o.vat_known) td.append(el("div", { class: "small" }, vatTag("", false)));
   if (can) td.addEventListener("click", () => ofToggle(p, o));
   return td;
 }
@@ -5726,7 +5833,10 @@ function renderOpDlg() {
       if (o.currency && o.currency !== "RUB" && o.price) price.append(el("div", { class: "muted small", text: `${o.price} ${o.currency}` }));
       if (o.edited) price.append(el("div", { class: "muted small", text: `исправлено (в документе ${o.orig_price_rub ? rub(o.orig_price_rub) : "—"}${o.edited_by ? ", " + o.edited_by : ""})` }));
       const tr = el("tr", { class: [best && best.supplier === s.key && main ? "op-best" : "", o.selected && !o.written ? "op-sel" : ""].filter(Boolean).join(" ") || null },
-        el("td", {}, el("b", { text: s.name }), el("div", { class: "muted small", text: s.vat && s.vat !== "не указано" ? s.vat : "НДС не указан" })),
+        el("td", {}, el("b", { text: s.name }), el("div", { class: "muted small" }, vatTag(o.vat, o.vat_known, vatSrcText(o.vat_eff)), " ",
+          vatEditBtn({ title: `НДС · № ${p.n} · ${s.name}`, items: [{ file: o.file_id, pos: p.n }], cur: o.vat_eff,
+            what: `«${o.file}» — только эта позиция; у остальных позиций — НДС документа.`, found: vatSrcText(o.vat_eff),
+            canReset: Boolean(o.vat_eff && o.vat_eff.src === "вручную") }, "✎"))),
         price, el("td", { class: "num" }, ratioBadge(o.price_rub, p.nmc)),
         el("td", { class: "small" }, opDocLink(o, p.n), o.text ? el("div", { class: "muted", text: `«${o.text}»` + (o.line_no ? ` (строка ${o.line_no})` : "") }) : null),
         el("td", { class: "small" + (o.warn.length ? " warn-text" : "") }, ...(o.warn.length ? o.warn.map((w) => el("div", { text: "⚠ " + w })) : [el("span", { class: "muted", text: "—" })]),
@@ -5781,7 +5891,7 @@ $("op-reset-fields").addEventListener("click", () => offersAction("/offers/posit
 $("opm-add").addEventListener("click", async () => {
   const supplier = $("opm-supplier").value.trim(), price = $("opm-price").value.trim();
   if (!supplier || !price) return toast("Укажите поставщика и цену", true);
-  await offersAction("/offers/manual", { pos: opN, supplier, price_rub: price, vat: $("opm-vat").value, note: $("opm-note").value.trim() },
+  await offersAction("/offers/manual", { pos: opN, supplier, price_rub: price, vat: $("opm-vat").value, rate: $("opm-rate").value, note: $("opm-note").value.trim() },
     "Цена добавлена и отмечена к записи — в NocoDB кнопкой «Записать в NocoDB»");
   $("opm-price").value = ""; $("opm-note").value = "";
 });
@@ -5824,6 +5934,14 @@ function renderOfferComments() {
 
 // Исправить поставщика (0.44.8): колонка «Предложений поставщиков» (все её документы) или один документ.
 // Уже записанные в NocoDB цены при следующей записи встанут на прежнее место этого поставщика с новым именем.
+function ofSupVatCtx(s) {
+  const files = s.files || [];
+  return { title: `НДС · ${s.name}`, items: files.map((f) => ({ file: f.id })), doc: true, cur: (files[0] || {}).vat_eff,
+    what: `Колонка «${s.name}» — документов: ${files.length}. НДС выставится во всех.`,
+    found: files.map((f) => `«${f.name}»: ${f.vat}` + (f.vat_eff && f.vat_eff.src ? ` (${f.vat_eff.src})` : "")).join(" · "),
+    canReset: files.some((f) => f.vat_eff && f.vat_eff.src === "вручную") };
+}
+
 function supEditBtn(ctx) {
   const b = el("button", { class: "of-cm need-purchase", type: "button", title: "Исправить поставщика", text: "✎" });
   b.addEventListener("click", (e) => { e.stopPropagation(); e.preventDefault(); openSupEdit(ctx); });
@@ -5945,9 +6063,11 @@ $("of-write").addEventListener("click", async () => {
   const hidden = ofRows().filter((r) => !shown.has(r.n)).reduce((k, r) =>
     k + of.d.suppliers.filter((s) => { const o = ofOffers(r.n, s.key)[0]; return o && o.selected && !o.written; }).length, 0);
   const pp = of.d.pos_pending || 0;
+  const noVat = Object.values(of.d.cells).reduce((k, c) => k + Object.values(c).filter((l) => l[0] && l[0].selected && !l[0].written && !l[0].vat_known).length, 0);
   if (!confirm(`Записать в спецификацию NocoDB:` + (n ? `\n• ${n} отмеченных цен («Отдел закупок», до ${of.d.max_slots} поставщиков на позицию)` : "") +
     (pp ? `\n• правки бренда / страны: ${pp} поз. (колонки «Производитель», «Страна происхождения»)` : "") +
-    (hidden ? `\n\nИз цен ${hidden} — в строках, скрытых фильтром: они тоже будут записаны.` : "") + "\n\nПродолжить?")) return;
+    (hidden ? `\n\nИз цен ${hidden} — в строках, скрытых фильтром: они тоже будут записаны.` : "") +
+    (noVat ? `\n\n⚠ У ${noVat} цен НДС не указан ни в КП, ни в письме — в комментарии NocoDB будет «НДС не указан».` : "") + "\n\nПродолжить?")) return;
   await offersAction("/offers/write", {}, (r) => `В очередь на запись: ${r.positions} цен` + (r.edits ? `, правок позиций ${r.edits}` : "") +
     ((r.over_limit || []).length ? `; по позициям ${r.over_limit.join(", ")} мест больше нет — записаны самые низкие` : ""));
 });

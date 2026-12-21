@@ -35,6 +35,8 @@ Telegram-группа ──► Тим (/opt/tim-agent) ──HTTPS + ключ�
 | `deadlines` | `GET /api/bot/deadlines?days=2` | конкурсы с подачей сегодня … через N дней, без итога; у каждого `days_left` |
 | `tender_card` | `GET /api/bot/tender?ref=К948[&client=]` | `tender`, `fields` (непустые поля «Реестра конкурсов»), `procedure_link`, `letters` (сколько поставщиков спросили / ответили / ждут нашего ответа) |
 | `tender_prices` | `GET /api/bot/prices?ref=К948[&position=][&client=]` | `positions[]`: n, name, qty, unit, nmc_per_unit_rub, best {price_rub, source, url}, best_to_nmc, suppliers[], internet_rf[], internet_abroad[], unverified[] |
+| `planfix_check_order` (0.51.0) | `GET /api/bot/spec?ref=К954[&order=94448\|&position=5][&client=]` | спецификация для проверки заказа: `rows[]` (все непустые колонки, без прибыли/маржи), `by_order` (строки найдены по «Ссылке на заказ»), `base` (для «Нашей» — старая `pf3o1felxit8s5b`), `link` |
+| `planfix_check_order` (0.51.1) | `GET /api/bot/spec_by_order?order=94448[&client=main]` | запасной поиск: задача по «Ссылке на заказ» во всех спецификациях «К…» (до 100 с); ответ как у `/spec` + `scanned`, `tables`; не найдено — 404 |
 | `tender_suppliers` | `GET /api/bot/suppliers?ref=К948[&client=]` | `threads[]`: supplier, email, letters_out/in, last_at, last_from, waiting_our_reply, positions, buyer |
 | `ask_documents` | `POST /api/bot/ask` `{"ref","question","chat","client"?}` | `answer` (текст с разделом «Источники:»), `sources[]` {text, quote_checked}, `model`, `error` |
 

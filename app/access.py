@@ -102,6 +102,7 @@ RULES = [
     (re.compile(r"^/offers/comment(/delete)?$"), "purchase", "комментарий к предложениям поставщиков"),
     (re.compile(r"^/pricelists/remove$"), "purchase", "убрал прайс из списка"),
     (re.compile(r"^/(offers|pricelists)/supplier$"), "purchase", "исправил поставщика документа"),
+    (re.compile(r"^/pricelists/vat$"), "purchase", "выставил НДС предложения поставщика"),
     (re.compile(r"^/mail-templates/save$"), "purchase", "сохранил шаблон письма поставщикам"),
     (re.compile(r"^/mail-templates/delete$"), "purchase", "удалил шаблон письма поставщикам"),
     # Запросы цен поставщикам по почте (0.27.0) — то же право, что прайсы.

@@ -104,7 +104,7 @@ def task_prompt(positions: str, name: str, lines: str, ps: Prompts | None = None
     own_line = (f"Наши организации (это покупатель / заказчик, НЕ поставщик): {own}\n\n") if own else ""
     return (f"Позиции тендера (№ | наименование | марка / модель / артикул | количество | НМЦ за единицу, руб.):\n"
             f"{positions}\n\nДокумент поставщика «{name}» — строки с номерами [L…]:\n{lines}\n\n"
-            + own_line + or_default(ps).text("pricelists.task") + UNITS)
+            + own_line + or_default(ps).text("pricelists.task") + UNITS + VAT_RULES)
 
 
 # 0.49.2: единицы — частью программы, а не редактируемого промта (у клиента «pricelists.task» может быть изменён).
@@ -123,6 +123,218 @@ N бери из наименования позиции или документ�
    factor — на что умножить doc_price, чтобы получить price: «1» — единицы совпадают, «100» — в документе цена \
 за штуку, а позиция — упаковка из 100 шт, «0.01» — в документе цена за упаковку из 100 шт, а позиция в штуках.
    Если пересчитал — в note так: «96,80 ₽/шт × 100 шт в упак.»."""
+
+
+# 0.52.0: НДС — частью программы, как UNITS. Повод (пользователь 21.12.2026): «выставить НДС для предложения — для
+# всех позиций и для всего; НДС прочитать из КП или письма; нет данных — предупреждение везде, где есть предложение».
+VAT_VALUES = ("с НДС", "без НДС", "НДС не облагается")
+VAT_UNKNOWN = "не указано"
+VAT_RULES = """
+
+НДС. vat — как сказано в документе: «с НДС» — цены включают НДС («в т.ч. НДС», «цена с НДС», «НДС включён», «Итого \
+… в том числе НДС»); «без НДС» — цены указаны без НДС, НДС начисляется сверху («цены без учёта НДС», «+ НДС 22 %»); \
+«НДС не облагается» — поставщик не платит НДС («НДС не облагается», «без НДС в связи с применением УСН», ст. 346.11, \
+ст. 145 НК РФ); «не указано» — если в документе про НДС ничего нет (не угадывай по суммам). vat_rate — ставка НДС \
+в процентах числом («22», «20», «10», «0»), если указана, иначе пусто. vat_text — дословный фрагмент документа, \
+откуда это видно (до 20 слов), иначе пусто. У позиции (matches) vat и vat_rate заполняй, только если в её строке \
+НДС указан иначе, чем у документа в целом."""
+
+# Запасной разбор текстом (модель ответила «не указано», письмо без цен не разбирается моделью вовсе).
+_VAT_NOT = re.compile(r"ндс\s+не\s+облага|не\s+облага\w*\s+ндс|не\s+(?:является\s+)?плательщик\w*\s+ндс|\bусн\b|"
+                      r"упрощ[её]нн\w+\s+систем|346[.,]1[12]|ст(?:\.|атьи|атья)?\s*145\b", re.IGNORECASE)
+_VAT_IN = re.compile(r"в\s*т\.?\s*ч\.?\s*ндс|в\s+том\s+числе\s+ндс|ндс\s+включ|включая\s+ндс|с\s+уч[её]том\s+ндс|"
+                     r"(?<!без )\bс\s+ндс\b", re.IGNORECASE)
+_VAT_OUT = re.compile(r"без\s+(?:уч[её]та\s+)?ндс|\+\s*ндс|ндс\s+сверху|не\s+включа\w*\s+ндс|ндс\s+не\s+включ", re.IGNORECASE)
+_VAT_RATE = re.compile(r"ндс\s*[:(\-–]?\s*(\d{1,2}(?:[.,]\d)?)\s*%|(\d{1,2}(?:[.,]\d)?)\s*%\s*ндс", re.IGNORECASE)
+
+
+def vat_value(v) -> str:
+    v = " ".join(str(v or "").split())
+    return v if v in VAT_VALUES else VAT_UNKNOWN
+
+
+def vat_rate(v):
+    """Ставка НДС числом (22, 20, 10, 0…) или None."""
+    m = re.search(r"\d{1,2}(?:[.,]\d)?", str(v if v is not None else ""))
+    if not m:
+        return None
+    r = float(m.group(0).replace(",", "."))
+    r = int(r) if r == int(r) else r
+    return r if 0 <= r <= 30 else None
+
+
+def detect_vat(lines: list[str]) -> dict | None:
+    """НДС по тексту (без модели): {vat, rate, text} или None. Порядок: «не облагается» → «в т.ч. НДС» → «без НДС»."""
+    found = {}
+    for ln in lines:
+        low = ln.lower().replace("ё", "е")
+        if "ндс" not in low and "усн" not in low and "346" not in low and "упрощ" not in low:
+            continue
+        for kind, rx in (("НДС не облагается", _VAT_NOT), ("с НДС", _VAT_IN), ("без НДС", _VAT_OUT)):
+            if kind not in found and rx.search(ln):
+                found[kind] = ln
+        if "rate" not in found and (m := _VAT_RATE.search(ln)):
+            r = vat_rate(m.group(1) or m.group(2))
+            if r is not None:
+                found["rate"] = r
+    for kind in ("НДС не облагается", "с НДС", "без НДС"):
+        if kind in found:
+            return {"vat": kind, "rate": None if kind == "НДС не облагается" else found.get("rate"),
+                    "text": " ".join(found[kind].split())[:200]}
+    return None
+
+
+def vat_label(vat: str, rate=None) -> str:
+    if vat not in VAT_VALUES:
+        return "НДС не указан"
+    if vat == "НДС не облагается" or rate is None:
+        return vat
+    return f"с НДС {_fmt_f(rate)} %" if vat == "с НДС" else f"без НДС (+{_fmt_f(rate)} %)"
+
+
+def _vat_view(vat, rate, src, stamp) -> dict:
+    known = vat in VAT_VALUES
+    return {"vat": vat if known else VAT_UNKNOWN, "rate": rate if known else None, "src": src if known else "",
+            "label": vat_label(vat, rate), "known": known, "by": (stamp or {}).get("by"), "at": (stamp or {}).get("at")}
+
+
+def letter_vats(files: list[dict]) -> dict:
+    """НДС, найденный в любом файле письма (текст письма или вложение), — по inbox_id: для других файлов того же
+    письма, где НДС не указан (КП в Excel, а «цены с НДС» — в тексте письма)."""
+    out = {}
+    for e in files:
+        lid = (e.get("mail") or {}).get("inbox_id")
+        if lid and e.get("status") == "done" and e.get("vat") in VAT_VALUES and lid not in out:
+            out[lid] = {"vat": e["vat"], "rate": e.get("vat_rate"), "file": e.get("name")}
+    return out
+
+
+def vat_of(e: dict, m: dict | None = None, letters: dict | None = None) -> dict:
+    """Действующий НДС цены: позиция (вручную) → строка документа → документ (найден или вручную) → другой файл
+    того же письма. {vat, rate, src, label, known, by, at}."""
+    m = m or {}
+    vs = m.get("vat_set") or {}
+    if vs.get("vat") in VAT_VALUES:
+        return _vat_view(vs["vat"], vs.get("rate"), "вручную", vs)
+    vl = m.get("vat_line") or {}
+    if vl.get("vat") in VAT_VALUES:
+        return _vat_view(vl["vat"], vl.get("rate"), "строка документа", None)
+    if e.get("vat") in VAT_VALUES:
+        return _vat_view(e["vat"], e.get("vat_rate"), e.get("vat_src") or "документ", e.get("vat_edit"))
+    lv = (letters or {}).get((e.get("mail") or {}).get("inbox_id"))
+    if lv and lv.get("vat") in VAT_VALUES:
+        return _vat_view(lv["vat"], lv.get("rate"), f"письмо («{lv.get('file')}»)", None)
+    return _vat_view(VAT_UNKNOWN, None, "", None)
+
+
+def with_vat(files: list[dict]) -> list[dict]:
+    """Для страницы: у файла vat_eff (документ целиком) и vat_mixed, у цен — vat_eff."""
+    letters = letter_vats(files)
+    for e in files:
+        e["vat_eff"] = vat_of(e, None, letters)
+        labels = set()
+        for m in e.get("matches") or []:
+            m["vat_eff"] = vat_of(e, m, letters)
+            labels.add(m["vat_eff"]["label"])
+        e["vat_mixed"] = len(labels) > 1
+    return files
+
+
+def _letter_lines(folder: Path, entry: dict) -> list[str]:
+    """Текст письма, к которому приложен файл (Письмо.txt рядом), — строки."""
+    if not entry.get("mail") or not entry.get("file"):
+        return []
+    path = folder / entry["file"]
+    letter = path.parent / "Письмо.txt"
+    if letter == path or not letter.is_file():
+        return []
+    try:
+        return [" ".join(x.split()) for x in letter.read_text(encoding="utf-8", errors="replace").splitlines() if x.strip()]
+    except OSError:
+        return []
+
+
+def _doc_vat(ans: dict, lines: list[str], entry: dict, folder: Path) -> dict:
+    """НДС документа: ответ модели → разбор текста документа → текст письма. Откуда — vat_src."""
+    vat, rate = vat_value(ans.get("vat")), vat_rate(ans.get("vat_rate"))
+    text = " ".join(str(ans.get("vat_text") or "").split())[:200]
+    src = "документ" if vat != VAT_UNKNOWN else ""
+    found = detect_vat(lines)
+    if vat == VAT_UNKNOWN and found:
+        vat, src, text = found["vat"], "документ", found["text"]
+    if rate is None and found and found["vat"] == vat:
+        rate = found["rate"]
+    if vat == VAT_UNKNOWN:
+        f2 = detect_vat(_letter_lines(folder, entry))
+        if f2:
+            vat, rate, src, text = f2["vat"], f2["rate"], "письмо", f2["text"]
+    if vat != "с НДС" and vat != "без НДС":
+        rate = None
+    return {"vat": vat, "vat_rate": rate, "vat_src": src, "vat_text": text}
+
+
+def set_vat(folder: Path, items: list[dict], vat, rate, by: str, all_positions: bool = False) -> int:
+    """Выставить НДС вручную (0.52.0). items — [{file}] (документ целиком) или [{file, pos}] (позиция). vat пусто —
+    вернуть найденное в документе. all_positions — и у всех позиций документа (отдельные настройки сбрасываются)."""
+    reset = vat in (None, "", "auto")
+    if not reset and vat not in VAT_VALUES:
+        raise ValueError("НДС: «с НДС», «без НДС» или «НДС не облагается»")
+    r = None
+    if not reset and vat != "НДС не облагается" and rate not in (None, ""):
+        r = vat_rate(rate)
+        if r is None:
+            raise ValueError("ставка НДС — число от 0 до 30 %")
+    want: dict[str, set | None] = {}
+    for it in items or []:
+        fid = str(it.get("file") or "")
+        if not fid:
+            continue
+        pos = str(it.get("pos") or "").strip()
+        if not pos:
+            want[fid] = None
+        elif want.get(fid, set()) is not None:
+            want.setdefault(fid, set()).add(pos)
+    if not want:
+        raise ValueError("не выбраны документ или позиции")
+    stamp = {"by": by, "at": time.time()}
+
+    def fn(data):
+        n = 0
+        for fid, poss in want.items():
+            e = _entry(data, fid)
+            if not e:
+                raise ValueError("документ поставщика не найден")
+            if e.get("status") != "done":
+                raise ValueError(f"«{e.get('name')}» ещё не разобран")
+            if (e.get("write") or {}).get("status") in ("requested", "running"):
+                raise ValueError(f"цены из «{e.get('name')}» сейчас записываются в NocoDB — подождите минуту")
+            if poss is None:
+                if "vat_auto" not in e:
+                    e["vat_auto"] = {k: e.get(k) for k in ("vat", "vat_rate", "vat_src", "vat_text")}
+                if reset:
+                    e.update(e["vat_auto"])
+                    e.pop("vat_edit", None)
+                else:
+                    e.update(vat=vat, vat_rate=r, vat_src="вручную")
+                    e["vat_edit"] = stamp
+                if all_positions:
+                    for m in e.get("matches") or []:
+                        if reset:
+                            m.pop("vat_set", None)
+                        else:
+                            m["vat_set"] = {"vat": vat, "rate": r, **stamp}
+                n += 1
+            else:
+                for m in e.get("matches") or []:
+                    if m["pos"] in poss:
+                        if reset:
+                            m.pop("vat_set", None)
+                        else:
+                            m["vat_set"] = {"vat": vat, "rate": r, **stamp}
+                        n += 1
+        return n
+    return update(folder, fn)
+
 
 
 # ---- поставщик ≠ наша организация (0.44.2) ----
@@ -189,12 +401,15 @@ def seller_from_lines(lines: list[str], entities: list) -> tuple[str, str]:
 
 SCHEMA = {"type": "object", "required": ["matches"], "properties": {
     "supplier": {"type": "string"}, "supplier_inn": {"type": "string"},
-    "vat": {"type": "string", "enum": ["не указано", "с НДС", "без НДС"]},
+    "vat": {"type": "string", "enum": ["не указано", "с НДС", "без НДС", "НДС не облагается"]},
+    "vat_rate": {"type": "string"}, "vat_text": {"type": "string"},
     "currency": {"type": "string"}, "doc_date": {"type": "string"},
     "matches": {"type": "array", "items": {"type": "object", "required": ["pos", "line", "price"], "properties": {
         "pos": {"type": "string"}, "line": {"type": "integer"}, "text": {"type": "string"},
         "price": {"type": "string"}, "doc_price": {"type": "string"}, "factor": {"type": "string"},
         "currency": {"type": "string"},
+        "vat": {"type": "string", "enum": ["не указано", "с НДС", "без НДС", "НДС не облагается"]},
+        "vat_rate": {"type": "string"},
         "match": {"type": "string", "enum": ["partial", "exact"]}, "note": {"type": "string"}}}}}}
 
 
@@ -516,6 +731,9 @@ def _analyze_file(entry: dict, folder: Path, positions: list[dict], fx: dict, us
         note = " ".join(str(m.get("note") or "").split())[:300]
         if recalc and recalc not in note:
             note = (recalc + ("; " + note if note else ""))[:300]
+        mv = vat_value(m.get("vat"))
+        vat_line = ({"vat": mv, "rate": vat_rate(m.get("vat_rate")) if mv in ("с НДС", "без НДС") else None}
+                    if mv != VAT_UNKNOWN else None)
         matches.append({
             "pos": n, "name": " ".join(str(p.get("Наименование позиции") or "").split())[:200],
             "qty": p.get("Кол-во"), "unit": p.get("Ед. изм."), "nmc": nmc,
@@ -524,6 +742,7 @@ def _analyze_file(entry: dict, folder: Path, positions: list[dict], fx: dict, us
             "price_in_line": price_in_line, "ratio": ratio, "match": kind, "note": note,
             "problems": problems, "ok": not problems and quote in ("line", "doc"),
             "selected": not problems and quote in ("line", "doc"),
+            **({"vat_line": vat_line} if vat_line else {}),
         })
     matches.sort(key=lambda x: (float(x["pos"]) if re.fullmatch(r"\d+(\.\d+)?", x["pos"]) else 1e9, x["pos"]))
     supplier = " ".join(str(ans.get("supplier") or "").split())[:120]
@@ -535,7 +754,7 @@ def _analyze_file(entry: dict, folder: Path, positions: list[dict], fx: dict, us
                      + (f"поставщик взят из документа: {name}" if name else "поставщик не определён, проверьте"))
         supplier, supplier_inn = name, inn
     return {"supplier": supplier, "supplier_inn": supplier_inn,
-            "vat": ans.get("vat") or "не указано", "currency": doc_cur, "doc_date": str(ans.get("doc_date") or "")[:40],
+            **_doc_vat(ans, lines, entry, folder), "currency": doc_cur, "doc_date": str(ans.get("doc_date") or "")[:40],
             "lines": len(lines), "lines_sent": len(idx), "notes": notes, "matches": matches,
             "positions_total": len(positions)}
 
@@ -794,6 +1013,7 @@ def _write_noco(client, folder_name: str, folder: Path, progress) -> str:
     for r in rows:
         by_n.setdefault(str(r.get("№") or "").strip().rstrip("."), []).append(r)
 
+    letters = letter_vats(load(folder)["files"])      # НДС из текста письма для вложений (0.52.0)
     summary = []
     for k, e in enumerate(todo):
         set_write(e["id"], status="running")
@@ -826,7 +1046,7 @@ def _write_noco(client, folder_name: str, folder: Path, progress) -> str:
                 u = {"Id": r["Id"], s_col: label, p_col: m["price_rub"]}
                 r[s_col], r[p_col] = label, m["price_rub"]        # следующий файл увидит занятое место
                 if comment_col:
-                    line = (f"{supplier}: «{e['name']}» от {date}; {e.get('vat') or 'НДС не указан'}"
+                    line = (f"{supplier}: «{e['name']}» от {date}; {vat_of(e, m, letters)['label']}"
                             + (f"; {m['currency']} {m['price']:g} по курсу ЦБ" if m.get("currency") not in ("RUB", "") else "")
                             + (f"; {m['note']}" if m.get("note") else ""))
                     old = str(r.get(comment_col) or "")
@@ -875,7 +1095,9 @@ def _write_noco(client, folder_name: str, folder: Path, progress) -> str:
 def supplier_prices(folder: Path) -> dict[str, list[dict]]:
     """Цены поставщиков по позициям: {№: [{supplier, price_rub, match, file, written, ok}]} (разобранные прайсы)."""
     out: dict[str, list[dict]] = {}
-    for e in load(folder)["files"]:
+    files = load(folder)["files"]
+    letters = letter_vats(files)
+    for e in files:
         if e.get("status") != "done":
             continue
         w = e.get("write") or {}
@@ -886,7 +1108,8 @@ def supplier_prices(folder: Path) -> dict[str, list[dict]]:
             out.setdefault(m["pos"], []).append({
                 "supplier": supplier_name(e), "price_rub": m["price_rub"],
                 "price": m.get("price"), "currency": m.get("currency"), "match": m.get("match"), "ok": m.get("ok"),
-                "file": e["name"], "file_path": e["file"], "written": m["pos"] in written, "vat": e.get("vat"),
+                "file": e["name"], "file_path": e["file"], "written": m["pos"] in written,
+                **(lambda v: {"vat": v["vat"], "vat_label": v["label"], "vat_known": v["known"]})(vat_of(e, m, letters)),
                 "note": m.get("note") or "", "problems": m.get("problems") or []})
     for v in out.values():
         v.sort(key=lambda x: x["price_rub"])

@@ -543,7 +543,8 @@
       <div class="op-manual-grid">
         <label class="field"><span class="label">Поставщик</span><input id="opm-supplier" type="text" list="opm-sup-list" placeholder="ООО «Ромашка»"></label>
         <label class="field"><span class="label">Цена за ед., руб.</span><input id="opm-price" type="text" placeholder="12 345,50"></label>
-        <label class="field"><span class="label">НДС</span><select id="opm-vat"><option value="с НДС">с НДС</option><option value="без НДС">без НДС</option><option value="">не указано</option></select></label>
+        <label class="field"><span class="label">НДС</span><select id="opm-vat"><option value="с НДС">с НДС</option><option value="без НДС">без НДС</option><option value="НДС не облагается">не облагается</option><option value="">не указано</option></select></label>
+        <label class="field"><span class="label">Ставка</span><select id="opm-rate"><option value="22">22 %</option><option value="20">20 %</option><option value="10">10 %</option><option value="0">0 %</option><option value="">—</option></select></label>
         <label class="field op-wide"><span class="label">Откуда цена (по телефону, сайт, письмо…)</span><input id="opm-note" type="text"></label>
         <button class="btn primary small" id="opm-add" type="button">Добавить</button>
       </div>
@@ -713,6 +714,30 @@
       <div class="status" id="se-status"></div>
       <div class="mf-actions">
         <button class="btn primary" id="se-go" type="submit">Сохранить</button>
+      </div>
+    </form>
+  </dialog>
+
+
+  <!-- НДС предложения (0.52.0) -->
+  <dialog class="dlg rn-dlg" id="vat-dlg">
+    <div class="section-head">
+      <h2 id="vat-title">НДС предложения</h2>
+      <button class="btn ghost small" id="vat-close" type="button">Закрыть</button>
+    </div>
+    <form id="vat-form" autocomplete="off">
+      <p class="muted small" id="vat-what"></p>
+      <div class="muted small rn-note" id="vat-found"></div>
+      <label class="field"><span class="label">Цены поставщика</span>
+        <select id="vat-kind"><option value="с НДС">с НДС (НДС включён в цену)</option><option value="без НДС">без НДС (НДС сверху)</option><option value="НДС не облагается">НДС не облагается (УСН и т. п.)</option></select></label>
+      <label class="field" id="vat-rate-wrap"><span class="label">Ставка НДС</span>
+        <select id="vat-rate"><option value="22">22 %</option><option value="20">20 %</option><option value="10">10 %</option><option value="7">7 %</option><option value="5">5 %</option><option value="0">0 %</option><option value="">не указана</option></select></label>
+      <label class="small" id="vat-all-wrap"><input id="vat-all" type="checkbox" checked> и у всех позиций (отдельные настройки позиций сбросятся)</label>
+      <div class="muted small">Цены не пересчитываются — НДС только помечается и пишется в комментарий «Отдел закупок» в NocoDB.</div>
+      <div class="status" id="vat-status"></div>
+      <div class="mf-actions">
+        <button class="btn primary" id="vat-go" type="submit">Сохранить</button>
+        <button class="btn ghost" id="vat-reset" type="button">Как в документе</button>
       </div>
     </form>
   </dialog>

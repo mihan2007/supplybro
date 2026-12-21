@@ -1471,7 +1471,7 @@ def api_pricelists(client_id: str, folder: str):
     client = get_client(client_id)
     base = folder_path(client, folder)
     result = load_result(base) or {}
-    return {"files": pricelists.load(base)["files"], "has_analysis": bool(result.get("positions")),
+    return {"files": pricelists.with_vat(pricelists.load(base)["files"]), "has_analysis": bool(result.get("positions")),
             "positions": len(result.get("positions") or []), "extensions": sorted(pricelists.EXTENSIONS),
             "model": pricelists.MODEL, **_pricelist_job_views(client, folder)}
 
@@ -1614,6 +1614,16 @@ def api_pricelists_supplier(client_id: str, folder: str, data: dict = Body(...))
     return {"ok": True, "files": n}
 
 
+@app.post("/api/clients/{client_id}/pricelists/vat")
+def api_pricelists_vat(client_id: str, folder: str, data: dict = Body(...)):
+    """НДС предложения вручную (0.52.0): {items: [{file} | {file, pos}], vat: «с НДС» | «без НДС» | «НДС не облагается»
+    | "" (вернуть найденное в документе), rate: 22 | "", all_positions: true — и у всех позиций документа}."""
+    client, base, by = _offers_ctx(client_id, folder)
+    items = [x for x in (data.get("items") or []) if isinstance(x, dict)][:2000]
+    n = _offers_call(pricelists.set_vat, base, items, data.get("vat"), data.get("rate"), by, bool(data.get("all_positions")))
+    return {"ok": True, "changed": n}
+
+
 @app.post("/api/clients/{client_id}/offers/comment")
 def api_offers_comment(client_id: str, folder: str, data: dict = Body(...)):
     client, base, by = _offers_ctx(client_id, folder)
@@ -1633,7 +1643,8 @@ async def api_offers_manual(client_id: str, folder: str, data: dict = Body(...))
     client, base, by = _offers_ctx(client_id, folder)
     positions, _ = await asyncio.to_thread(pricelists.tender_positions, client.id, folder, base)
     fid = _offers_call(offers.add_manual, base, positions, str(data.get("pos") or ""), str(data.get("supplier") or ""),
-                       data.get("price_rub"), str(data.get("vat") or ""), str(data.get("note") or ""), by)
+                       data.get("price_rub"), str(data.get("vat") or ""), str(data.get("note") or ""), by,
+                       data.get("rate"))
     return {"file": fid}
 
 

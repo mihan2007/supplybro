@@ -21,6 +21,9 @@
        (client — только если номер есть у нескольких клиентов: тогда ответ 409 со списком кандидатов)
   GET  /api/bot/prices?ref=К948                          — цены по позициям (лучшая цена, поставщики, интернет)
   GET  /api/bot/suppliers?ref=К948                       — запросы поставщикам: кто ответил, кто ждёт ответа
+  GET  /api/bot/spec_by_order?order=94448              — запасной поиск спецификации по ссылке на заказ (0.51.1)
+  GET  /api/bot/spec?ref=К954[&order=94448|&position=5] — спецификация для проверки заказов (0.51.0; у «Нашей» —
+       из старой базы pf3o1felxit8s5b, где закупщики ведут фактический товар и замены)
   POST /api/bot/ask  {"ref": "К948", "question": "...", "chat": "<id чата Telegram>"}  — вопрос по документам
 """
 
@@ -293,6 +296,169 @@ async def bot_suppliers(ref: str, client: str = ""):
                      "waiting_our_reply": t["waiting"], "positions": t["positions"], "buyer": t["owner"]}
                     for t in s["threads"][:30]],
     }
+
+
+# ---------- спецификация для проверки заказов (0.51.0) ----------
+
+# Пользователь 17.12.2026: проверка заказов Тимом берёт спецификацию из СТАРОЙ базы «Наша» (pf3o1felxit8s5b) —
+# там закупщики отмечают фактический товар и согласованные замены; сайт с 0.17.2 работает с копией. Для других
+# клиентов — их собственная база. Переопределить — BOT_SPEC_BASE_<КЛИЕНТ> в .env (id базы p…).
+SPEC_BASES = {"main": "pf3o1felxit8s5b"}
+SPEC_MAX_ROWS = 300
+SPEC_NEVER = ("прибыл", "марж")   # колонки, которые Тиму не отдаются ни в каком виде
+
+
+def _spec_base(client) -> str:
+    env = os.environ.get(f"BOT_SPEC_BASE_{client.id.upper()}", "").strip()
+    return env or SPEC_BASES.get(client.id, "") or client.nocodb.base_id
+
+
+def _cell(value):
+    """Значение ячейки для Тима: текст/число как есть (длинное — обрезать), связи и вложения — коротко."""
+    if value in (None, "", [], {}):
+        return None
+    if isinstance(value, (int, float, bool)):
+        return value
+    if isinstance(value, list):
+        names = [str(v.get("title") or v.get("Title") or v.get("name") or "") if isinstance(v, dict) else str(v)
+                 for v in value]
+        return _short(", ".join(n for n in names if n), 400) or None
+    if isinstance(value, dict):
+        return _short(value.get("title") or value.get("Title") or value, 400) or None
+    return _short(value, 1200)
+
+
+def _num(it: dict) -> str:
+    for k in ("№", "№ п/п", "N", "Номер позиции", "№ позиции"):
+        if k in it:
+            return str(it[k]).strip().rstrip(".")
+    return ""
+
+
+async def _spec_payload(noco, table_id: str, order: str = "", position: str = "") -> dict:
+    """Строки таблицы спецификации: по ссылке на заказ, иначе по позиции, иначе все. Плюс краткий список всех
+    позиций таблицы (№, марка/модель, наименование) — Тим по нему проверяет, та ли это спецификация (0.51.1)."""
+    meta = await noco.table_meta(table_id)
+    titles = [col["title"] for col in meta["columns"] if not any(w in col["title"].lower() for w in SPEC_NEVER)]
+    rows = await noco.records(table_id)
+    out = []
+    for r in rows:
+        item = {"_row": r.get("Id") or r.get("id")}
+        for t in titles:
+            v = _cell(r.get(t))
+            if v is not None:
+                item[t] = v
+        out.append(item)
+    index = [{"n": _num(it), "model": _short(it.get("Марка/модель") or "", 120),
+              "name": _short(it.get("Наименование позиции") or it.get("Наименование по факту") or "", 120)}
+             for it in out][:SPEC_MAX_ROWS]
+    by_order = []
+    if order.strip().isdigit():
+        mark = f"task/{order.strip()}"
+        by_order = [it for it in out if any(mark in str(v) for v in it.values())]
+    how = "all"
+    if by_order:
+        out, how = by_order, "order"
+    elif position:
+        wanted = {p.strip() for p in re.split(r"[,;\s]+", position) if p.strip()}
+        picked = [it for it in out if _num(it) in wanted]
+        if not picked:
+            p = _norm(position)
+            picked = [it for it in out if p in _norm(" ".join(str(v) for v in it.values()))]
+        out, how = picked, "position"
+    return {"table_id": table_id, "title": meta["title"], "link": noco.table_link(table_id), "columns": titles,
+            "total": len(out), "by_order": how == "order", "matched_by": how, "all_positions": index,
+            "rows": out[:SPEC_MAX_ROWS]}
+
+
+@router.get("/spec")
+async def bot_spec(ref: str, position: str = "", order: str = "", client: str = ""):
+    """Строки спецификации конкурса (все колонки таблицы, непустые значения). order — номер задачи-заказа ПланФикса:
+    строки, где в колонке есть ссылка …/task/<номер>; position — номер позиции (через запятую) или слово из
+    названия. Колонки с прибылью и маржой Тиму не отдаются никогда. Только чтение."""
+    from dataclasses import replace
+    from .config import load_clients
+    from .nocodb import NocoClient
+    from .noco_tables import own_table_async
+    m = _m()
+    row = await _find(ref, client)
+    if not str(row["_id"]).isdigit():
+        raise HTTPException(404, f"у конкурса {row['internal'] or ref} нет записи в реестре NocoDB — спецификации нет")
+    c = load_clients()[row["client"]]
+    record = await NocoClient(c.nocodb).record(c.nocodb.registry_table_id, int(row["_id"]))
+    raw = m.spec_table_id(record.get(m.F_SPEC_LINK))
+    base = _spec_base(c)
+    settings = replace(c.nocodb, base_id=base)
+    noco = NocoClient(settings)
+    table_id = await own_table_async(settings, raw) if raw else None
+    if not table_id and row["internal"]:
+        table_id = await noco.find_table_by_title(row["internal"])
+    if not table_id or str(table_id).startswith("pending:"):
+        raise HTTPException(404, f"спецификация конкурса {row['internal'] or ref} не найдена в базе {base}")
+    return {"tender": _public(row), "base": base, **(await _spec_payload(noco, table_id, order, position))}
+
+
+SCAN_SECONDS = 100        # запасной поиск по всем спецификациям — не дольше (Тим ждёт до 150 с)
+SCAN_PARALLEL = 4         # NocoDB: 5 запросов/с на данные — общая очередь в app/nocodb.py
+_SPEC_TITLE = re.compile(r"^\s*[КK]\s?-?(\d{3,4})\b")
+
+
+@router.get("/spec_by_order")
+async def bot_spec_by_order(order: str, client: str = "main"):
+    """Запасной поиск (0.51.1, пользователь 18.12.2026: «если название будет другое — есть механизм проверки?»):
+    в названии задачи-заказа и её проекта нет «К…» — ищем строки со ссылкой …/task/<order> во ВСЕХ спецификациях
+    базы проверки (таблицы «К…», от новых к старым), до первой найденной. Одна выборка с условием на таблицу."""
+    from dataclasses import replace
+    from .config import load_clients
+    from .nocodb import NocoClient, NocoError
+    if not order.strip().isdigit():
+        raise HTTPException(400, "нужен номер задачи-заказа (order)")
+    clients = load_clients()
+    if client not in clients:
+        raise HTTPException(404, f"клиент не найден: {client}")
+    c = clients[client]
+    base = _spec_base(c)
+    noco = NocoClient(replace(c.nocodb, base_id=base))
+    tables = []
+    for t in await noco.base_tables():
+        m = _SPEC_TITLE.match(t["title"] or "")
+        if m:
+            tables.append((int(m.group(1)), t["id"], t["title"].strip()))
+    tables.sort(reverse=True)
+    where = f"(Ссылка на заказ,like,%task/{order.strip()}%)"
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + SCAN_SECONDS
+    found: list = []
+    scanned = 0
+    sem = asyncio.Semaphore(SCAN_PARALLEL)
+
+    async def probe(tid: str, title: str):
+        nonlocal scanned
+        if found or loop.time() > deadline:
+            return
+        async with sem:
+            if found or loop.time() > deadline:
+                return
+            try:
+                data = await noco._get(f"/tables/{tid}/records", {"where": where, "limit": 1, "fields": "Id"})
+            except (NocoError, Exception):          # нет колонки «Ссылка на заказ» и т. п. — таблицу пропускаем
+                scanned += 1
+                return
+            scanned += 1
+            if (data or {}).get("list"):
+                found.append((tid, title))
+
+    for i in range(0, len(tables), 40):            # пачками — чтобы остановиться вскоре после находки
+        await asyncio.gather(*(probe(tid, title) for _, tid, title in tables[i:i + 40]))
+        if found or loop.time() > deadline:
+            break
+    info = {"order": order, "base": base, "scanned": scanned, "tables": len(tables),
+            "complete": bool(found) or scanned >= len(tables)}
+    if not found:
+        raise HTTPException(404, {"detail": f"задача {order} не найдена ни в одной спецификации базы {base} "
+                                            f"(просмотрено {scanned} из {len(tables)})", **info})
+    tid, title = found[0]
+    return {**info, "tender": {"internal": title}, **(await _spec_payload(noco, tid, order, ""))}
 
 
 # ---------- вопрос по документам ----------

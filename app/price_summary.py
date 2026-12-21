@@ -324,7 +324,8 @@ def build(folder: Path, spec: dict | None = None, hist_index: dict | None = None
         if market:
             cands.append((market["price_rub"], "рыночная цена (NocoDB)", market.get("url")))
         cands += [(x["price_rub"], f"поставщик: {x['supplier']}" + (" 🔴" if x.get("match") != "exact" else "")
-                   + (", без НДС" if x.get("vat") == "без НДС" else ""), "")
+                   + (", без НДС" if x.get("vat") == "без НДС" else "")
+                   + (", НДС не указан" if x.get("vat_known") is False else ""), "")
                   for x in suppliers if x.get("ok") and not x.get("problems") and x.get("price_rub")]
         best = min(cands, key=lambda x: x[0]) if cands else None
         rows.append({
@@ -384,7 +385,8 @@ def chat_text(folder: Path, spec: dict | None = None, hist_index: dict | None = 
             parts.append("поставщики — " + ", ".join(
                 f"{s['supplier']}{' 🔴 не полное совпадение' if s.get('match') != 'exact' else ''} {_fmt(s['price_rub'])}"
                 f" ({'прайс «' + s['file'] + '»' if s.get('file') else 'NocoDB, отдел закупок'}"
-                f"{', ' + s['vat'] if s.get('vat') and s['vat'] != 'не указано' else ''}"
+                f"{', ' + (s.get('vat_label') or s['vat']) if s.get('vat') and s['vat'] != 'не указано' else ''}"
+                f"{', ⚠ НДС не указан в КП и письме — уточнить' if s.get('source') != 'NocoDB' and s.get('vat_known') is False else ''}"
                 f"{', ' + s['note'] if s.get('note') else ''}"
                 f"{', ⚠ ' + '; '.join(s['problems']) if s.get('problems') else ''})" for s in r["suppliers"]))
         if r["delivery"]:

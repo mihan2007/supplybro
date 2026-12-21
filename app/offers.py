@@ -139,6 +139,7 @@ def build(folder: Path, positions: list[dict]) -> dict:
     # Поставщик письма — по документу, где модель его нашла (счёт), для всех файлов того же письма (Excel без названия
     # компании не уходит в отдельную колонку с именем файла).
     by_letter: dict = {}
+    letters = pricelists.letter_vats(files)          # НДС из текста письма — и для его вложений (0.52.0)
     for e in files:
         lid = (e.get("mail") or {}).get("inbox_id")
         if lid and (e.get("supplier") or "").strip():
@@ -152,8 +153,15 @@ def build(folder: Path, positions: list[dict]) -> dict:
         name = ((e.get("supplier") or "").strip() or by_letter.get((e.get("mail") or {}).get("inbox_id"))
                 or _supplier_of(e))
         key = pricelists._supplier_key(name) or e["id"]
-        s = suppliers.setdefault(key, {"key": key, "name": name, "files": [], "vat": e.get("vat") or "", "inn": "",
-                                       "model": [], "edited": None})
+        s = suppliers.setdefault(key, {"key": key, "name": name, "files": [], "vat": "", "vat_known": True, "inn": "",
+                                       "model": [], "edited": None, "vat_labels": []})
+        fv = pricelists.vat_of(e, None, letters)
+        lbls = {pricelists.vat_of(e, m, letters)["label"] for m in e.get("matches") or []} or {fv["label"]}
+        for lb in sorted(lbls):
+            if lb not in s["vat_labels"]:
+                s["vat_labels"].append(lb)
+        s["vat_known"] = s["vat_known"] and all(lb != "НДС не указан" for lb in lbls)
+        s["vat"] = " / ".join(s["vat_labels"])
         s["inn"] = s["inn"] or e.get("supplier_inn") or ""
         if e.get("supplier_edit"):
             s["edited"] = s["edited"] or e["supplier_edit"]
@@ -161,7 +169,8 @@ def build(folder: Path, positions: list[dict]) -> dict:
             if mm and mm not in s["model"]:
                 s["model"].append(mm)
         s["files"].append({"id": e["id"], "name": e.get("name"), "file": e.get("file"), "at": e.get("uploaded_at"),
-                           "vat": e.get("vat"), "doc_date": e.get("doc_date"), "mail": e.get("mail"),
+                           "vat": fv["label"], "vat_known": fv["known"], "vat_eff": fv,
+                           "doc_date": e.get("doc_date"), "mail": e.get("mail"),
                            "by": e.get("by")})
         w = e.get("write") or {}
         written = {x["pos"] for ww in [*(e.get("write_history") or []), w] if ww.get("status") == "saved"
@@ -171,6 +180,7 @@ def build(folder: Path, positions: list[dict]) -> dict:
             rows.setdefault(n, {"n": n, "name": m.get("name") or "", "brand": "", "qty": m.get("qty"),
                                 "unit": m.get("unit"), "nmc": m.get("nmc")})
             o = over.get(cell_key(e["id"], n)) or {}
+            mv = pricelists.vat_of(e, m, letters)
             price = o.get("price_rub") if o.get("price_rub") is not None else m.get("price_rub")
             warn = list(m.get("problems") or [])
             if m.get("quote") in ("loose", "none"):
@@ -191,6 +201,7 @@ def build(folder: Path, positions: list[dict]) -> dict:
                 "manual": e.get("kind") == "manual",
                 "confirmed": bool(o.get("confirmed")), "confirmed_by": o.get("confirmed_by"),
                 "confirmed_at": o.get("confirmed_at"),
+                "vat": mv["label"], "vat_known": mv["known"], "vat_src": mv["src"], "vat_eff": mv,
             })
     # Правки позиции на сайте (0.42.0): бренд и страна, пока не записаны в NocoDB, — поверх данных позиции, с пометкой.
     for n, ed in (state.get("positions") or {}).items():
@@ -426,7 +437,8 @@ POS_FIELDS = ("maker", "country")
 POS_COLUMNS = {"maker": "Производитель", "country": "Страна происхождения"}
 
 
-def add_manual(folder: Path, positions: list[dict], pos: str, supplier: str, price_rub, vat: str, note: str, by: str) -> str:
+def add_manual(folder: Path, positions: list[dict], pos: str, supplier: str, price_rub, vat: str, note: str, by: str,
+               rate=None) -> str:
     supplier = " ".join(str(supplier or "").split())[:150]
     if not supplier:
         raise OfferError("укажите поставщика")
@@ -436,7 +448,8 @@ def add_manual(folder: Path, positions: list[dict], pos: str, supplier: str, pri
     p = next((x for x in positions if str(x.get("№") or "").strip().rstrip(".") == pos), None)
     if not p:
         raise OfferError(f"позиции № {pos} нет в конкурсе")
-    vat = vat if vat in ("с НДС", "без НДС") else "не указано"
+    vat = vat if vat in pricelists.VAT_VALUES else pricelists.VAT_UNKNOWN
+    rate = pricelists.vat_rate(rate) if vat in ("с НДС", "без НДС") and rate not in (None, "") else None
     note = " ".join(str(note or "").split())[:300]
     key = pricelists._supplier_key(supplier) or uuid.uuid4().hex[:8]
     fid = "manual-" + hashlib.sha1(key.encode("utf-8")).hexdigest()[:10]
@@ -450,7 +463,8 @@ def add_manual(folder: Path, positions: list[dict], pos: str, supplier: str, pri
             data["files"].append(e)
         if (e.get("write") or {}).get("status") in ("requested", "running"):
             raise OfferError("цены этого поставщика сейчас записываются в NocoDB — подождите минуту")
-        e["vat"] = vat if vat != "не указано" else e.get("vat") or vat
+        if e.get("vat") not in pricelists.VAT_VALUES and vat in pricelists.VAT_VALUES:
+            e.update(vat=vat, vat_rate=rate, vat_src="вручную")
         e["uploaded_at"] = now
         e["matches"] = [m for m in e.get("matches") or [] if m["pos"] != pos]
         e["matches"].append({"pos": pos, "name": " ".join(str(p.get("Наименование позиции") or "").split())[:300],
@@ -459,7 +473,9 @@ def add_manual(folder: Path, positions: list[dict], pos: str, supplier: str, pri
                              "price": round(float(price), 2), "currency": "RUB", "match": "exact", "quote": "exact",
                              "price_in_line": True, "ok": True, "problems": [],
                              "text": "введено вручную" + (f": {note}" if note else ""), "note": note,
-                             "selected": True, "manual_by": by, "manual_at": now})
+                             "selected": True, "manual_by": by, "manual_at": now,
+                             **({"vat_set": {"vat": vat, "rate": rate, "by": by, "at": now}}
+                                if vat in pricelists.VAT_VALUES else {})})
         return fid
     out = pricelists.update(folder, fn)
     select(folder, [{"file": out, "pos": pos, "selected": True}], by)     # ручная цена — сразу к записи

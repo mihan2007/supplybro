@@ -959,3 +959,12 @@ body.no-purchase .of-drop { display: none; }
 .pl-noco { display: inline-block; white-space: nowrap; font-size: 11px; padding: 1px 7px; border-radius: 999px; cursor: default;
   background: color-mix(in srgb, var(--warn-bg) 70%, var(--panel)); color: var(--muted); border: 1px solid var(--line); }
 .pl-noco.done { background: color-mix(in srgb, var(--ok) 16%, var(--panel)); color: var(--text); }
+
+/* НДС предложения (0.52.0) */
+.vat-tag { display: inline-block; white-space: nowrap; font-size: 11px; padding: 0 6px; border-radius: 999px;
+  background: color-mix(in srgb, var(--line) 45%, var(--panel)); color: var(--text); }
+.vat-tag.bad { background: color-mix(in srgb, var(--bad) 14%, var(--panel)); color: var(--bad); font-weight: 600; }
+.vat-btn { white-space: nowrap; }
+.pl-vat { white-space: nowrap; }
+.pl-vat.muted .vat-tag { opacity: .75; }
+.vat-warn { margin: 4px 0; }
