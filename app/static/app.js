@@ -531,6 +531,7 @@ function showTender(t) {
   $("spec").hidden = !(t && ((t.source === "nocodb" && !blockOff("spec")) || (t.folder && !blockOff("prices"))));
   specModeInit(t);
   $("requests").hidden = !(t && t.source === "nocodb") || blockOff("prices");
+  $("reports").hidden = !(t && t.source === "nocodb") || blockOff("card");
 }
 
 async function loadTender() {
@@ -545,6 +546,7 @@ async function loadTender() {
   stopBidPolling();
   stopOffersPolling();
   resetStages();
+  cmReset();
   if (!t) return;
   anLastJob = null;
   prLastJob = null;
@@ -561,6 +563,7 @@ async function loadTender() {
   delete $("bid-entity").dataset.touched;
   if (t.source === "nocodb") {
     await Promise.all([loadCard(), loadSpec(), loadDocs(), loadAnalysis(), loadPrices(), loadBid(), loadChat(), loadMailSummary(), loadOffers()]);
+    ensureReport();
     ensureRequests();                     // вкладка «Письма» (или «одной страницей» / «по позициям») уже открыта
   } else {
     renderFolderHead(t);
@@ -1876,7 +1879,7 @@ function renderPriceSummary(d) {
   const showHist = rows.some((r) => (r.history || []).length);
   const parts = [`Позиций: ${rows.length}; с ценой — ${withPrice}; с ценами поставщиков — ${withSup}.`];
   if (d.positions_source === "nocodb") parts.push("Позиции — из спецификации NocoDB (анализа документов на сайте у этого конкурса нет).");
-  parts.push("Показано только записанное в NocoDB; найденное сайтом и цены поставщиков до записи — во вкладке «Закупка».");
+  parts.push("Показано только записанное в NocoDB; найденное сайтом и цены поставщиков до записи — во вкладке «Расчёт».");
   if (d.noco_read) parts.push("Цены из спецификации NocoDB учтены (агент, рынки РФ / зарубеж, отдел закупок, доставка).");
   if (d.noco_error) parts.push("⚠ Спецификация NocoDB не прочитана: " + d.noco_error);
   const h = d.history || {};
@@ -2904,7 +2907,7 @@ async function uploadPricelists(fileList) {
   $("of-files").value = "";
   await loadPricelists();
   renderSupplierDocs();
-  if (currentTab() !== "purchase") toast("Документ — во вкладке «Закупка» → «Документы поставщиков»");
+  if (currentTab() !== "purchase") toast("Документ — во вкладке «Расчёт» → «Документы поставщиков»");
   else $("of-docs").scrollIntoView({ behavior: "smooth", block: "nearest" });
 }
 $("of-files").addEventListener("change", (e) => uploadPricelists(e.target.files));
@@ -6438,13 +6441,208 @@ function renderStages() {
   box.hidden = !items.length;
 }
 
+// ---------- «Отчёты»: карта исполнения контракта (0.53.0) ----------
+// Загружается при открытии вкладки (ПланФикс опрашивается только тогда). Расчёт — на сервере (app/contract_map.py).
+const cm = { d: null, for: "", filter: "open", open: null, closed: new Set(), seq: 0 };
+const CM_DAY = 86400000;
+const cmT = (iso) => Date.parse(iso + "T00:00:00Z");
+const cmDate = (iso, year) => iso ? new Date(cmT(iso)).toLocaleDateString("ru-RU",
+  { day: "numeric", month: "short", timeZone: "UTC", ...(year ? { year: "numeric" } : {}) }) : "—";
+const cmMoney = (v) => new Intl.NumberFormat("ru-RU", { maximumFractionDigits: 2 }).format(v) + " ₽";
+
+function cmReset() {
+  cm.seq++; cm.d = null; cm.for = ""; cm.open = null; cm.closed.clear();
+  $("cm-body").replaceChildren(); $("cm-info").textContent = ""; $("cm-form").hidden = true; $("cm-terms").hidden = true;
+  setStatus("cm-status", "");
+}
+function ensureReport() {
+  if (currentTab() !== "reports" || $("reports").hidden || cm.for === `${state.client}/${state.tender}`) return;
+  loadReport();
+}
+async function loadReport(fresh = false) {
+  const my = ++cm.seq;
+  cm.for = `${state.client}/${state.tender}`;
+  setStatus("cm-status", "Читаю задачи из ПланФикса…");
+  let d;
+  try { d = await api(clientPath(`/tenders/${state.tender}/contract-map`), fresh ? { fresh: "1" } : {}); } catch (err) {
+    if (my === cm.seq) { cm.for = ""; setStatus("cm-status", "Не удалось построить отчёт: " + err.message, true); }
+    return;
+  }
+  if (my !== cm.seq) return;
+  if (!d.ok) { cm.d = null; $("cm-body").replaceChildren(); $("cm-terms").hidden = true; setStatus("cm-status", d.reason, true); return; }
+  setStatus("cm-status", "");
+  cm.d = d;
+  renderReport();
+}
+
+function cmFind(id) { for (const g of cm.d.groups) for (const b of g.bars) if (b.id === id) return [g, b]; return [null, null]; }
+function cmShow(id) {
+  const [g, b] = cmFind(id);
+  if (!b) return;
+  cm.closed.delete(g.key);
+  if (b.state === "done" && g.key !== "shipments") cm.filter = "all";
+  cm.open = id;
+  renderReport();
+  const row = $("cm-body").querySelector(`[data-id="${id}"]`);
+  if (row) { row.scrollIntoView({ block: "center", behavior: "smooth" }); row.focus({ preventScroll: true }); }
+}
+
+function cmPenaltyText(p) {
+  if (!p.days) return "Просрочки нет.";
+  const span = `${cmDate(p.from)} – ${cmDate(p.to)}, ${p.days} дн.`;
+  if (p.sum === null) return `${span} Сумма не посчитана: ${p.rate ? "не указана база" : "не указана ставка пеней"} (кнопка «Условия договора»).`;
+  return `${span} Считаем от: ${p.base_title}. ` + p.parts.map((x) => `${cmMoney(x.base)} × ${String(p.rate).replace(".", ",")}% × ${x.days}`).join(" + ")
+    + ` = ${cmMoney(p.full)}` + (p.capped ? `, с учётом предела ${cmMoney(p.sum)}` : "");
+}
+
+function cmCard(g, b) {
+  const d = cm.d, dl = el("dl");
+  const add = (k, v) => { if (v) dl.append(el("dt", { text: k }), el("dd", { text: v })); };
+  add("Поставщик", b.supplier); add("Состав", b.title);
+  const isShip = g.key === "shipments"; add("Состояние", b.status);
+  if (!isShip) add("Начало", cmDate(b.start, true));
+  if (isShip) add("Прогноз поставки", b.plan && cmDate(b.plan, true));
+  else if (b.id !== "contract") add( "План прихода", b.plan ? cmDate(b.plan, true) + (b.stale ? " — дата прошла" : "") : (b.fact ? "" : "не указан"));
+  add(isShip ? "Отгружена" : "Факт", b.fact && cmDate(b.fact, true));
+  if (isShip && b.fact && b.end !== b.fact) add("У заказчика (расчёт)", `${cmDate(b.end, true)} — отгрузка + ${d.prep_days} дн.`);
+  if (b.late) add("Позже срока договора", `на ${b.late} дн.`);
+  add("Ответственный", b.assignees.join(", "));
+  if (isShip) {
+    if (b.plan) add("Как посчитано", (b.last_order ? `приход заказа №${b.last_order}` : "сегодня") + ` + ${d.prep_days ?? 0} дн. («Срок логистики» проекта)`);
+    add("Ждём заказы", b.wait.map((i) => "№" + i).join(", "));
+    add("Без заказа, позиции", b.nowhere.filter(Boolean).join(", "));
+    add("Стоимость партии", b.sum && cmMoney(b.sum));
+    if (b.id === d.last_ship) add("Пени по договору", cmPenaltyText(d.penalty));
+  }
+  const acts = el("div", { class: "acts" });
+  const jump = (id, text) => { const x = el("button", { class: "btn small", type: "button", text }); x.addEventListener("click", () => cmShow(id)); acts.append(x); };
+  if (g.key === "orders") for (const id of b.ships || []) jump(id, `К отгрузке ${cmFind(id)[1].label} →`);
+  if (isShip && b.last_order) jump(b.last_order, `← №${b.last_order}, приходит последним`);
+  if (b.link && /^https:/.test(b.link)) acts.append(el("a", { href: b.link, target: "_blank", rel: "noopener", text: b.id === "contract" ? "Открыть проект в ПланФиксе ↗" : "Открыть задачу в ПланФиксе ↗" }));
+  return el("div", { class: "cm-card" }, dl, acts);
+}
+
+function renderReport() {
+  const d = cm.d, body = $("cm-body");
+  if (!d) return;
+  for (const b of $("cm-filter").children) b.classList.toggle("on", b.dataset.f === cm.filter);
+  $("cm-terms").hidden = !d.can_edit;
+  $("cm-info").textContent = `${d.internal} · данные на ${new Date(d.loaded_at * 1000).toLocaleString("ru-RU", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" })}`;
+  const out = [];
+  // Верх: срок → последний заказ → отгрузка → деньги
+  const chain = el("div", { class: "cm-chain" });
+  const box = (top, main, sub, cls = "", id = null) => {
+    const x = el(id ? "button" : "div", { class: "cm-box " + cls, type: id ? "button" : null }, el("span", { text: top }), el("b", { text: main }), el("span", { text: sub }));
+    if (id) x.addEventListener("click", () => cmShow(id));
+    chain.append(x);
+  };
+  const toGo = d.deadline ? Math.round((cmT(d.deadline) - cmT(d.today)) / CM_DAY) : null;
+  box(d.deadline_changed ? "Срок по допсоглашению" : "Срок поставки по договору", cmDate(d.deadline, true),
+    toGo === null ? "не заполнен" : d.shipped ? "отгружено" : toGo < 0 ? `прошёл ${-toGo} дн. назад` : toGo ? `осталось ${toGo} дн.` : "сегодня", toGo < 0 && !d.shipped ? "risk" : "");
+  const last = d.critical ? cmFind(d.critical)[1] : null;
+  if (last) box(`Последний заказ №${last.id}`, cmDate(last.end, true), `${last.supplier} · ${last.title}`.slice(0, 60), "", last.id);
+  if (d.ship) box(`${d.shipped ? "Поставка" : "Прогноз поставки"} последней партии ${cmFind(d.last_ship)[1].label}`.replace(" Партия", "").replace("последней партии Без номера", "позиций без номера партии"), cmDate(d.ship, true),
+    d.penalty.days ? `на ${d.penalty.days} дн. позже срока` : "в срок", d.penalty.days ? "risk" : "", d.last_ship);
+  const p = d.penalty;
+  box(d.shipped ? "Пени" : "Прогноз пеней", !p.days && d.ship ? "0 ₽" : p.sum !== null && d.ship ? cmMoney(p.sum) : "—",
+    !d.ship ? (d.shipped ? "всё отгружено" : "нет прогноза поставки") : !p.days ? "просрочки нет" : p.sum === null ? "укажите ставку в «Условиях договора»"
+      : d.shipped ? `${cmMoney(p.per_day)} в день` : `${cmMoney(p.per_day)} в день, на сегодня ${cmMoney(d.penalty_now.sum)}`, p.days && p.sum ? "risk" : "");
+  out.push(chain);
+  if (d.warnings.length) out.push(el("ul", { class: "cm-warn" }, ...d.warnings.map((w) => el("li", { text: w }))));
+  const c = d.counts;
+  out.push(el("div", { class: "cm-legend" }, el("span", { text: `Заказов ${c.orders}, не закрыто ${c.open}, из них позже срока ${c.late}` + (c.cancelled ? `; отменённых ${c.cancelled} — не показаны` : "") }),
+    ...[["done", "завершено"], ["work", "в работе"], ["plan", "расчёт"], ["late", "после срока"]].map(([k, t]) => el("span", {}, el("i", { style: `background:var(--cm-${k})` }), t))));
+
+  // Шкала: от подписания (или первой видимой задачи) до последней даты
+  const shown = (b, g) => cm.filter === "all" || b.state !== "done" || g.key === "contract" || g.key === "shipments";
+  const vis = d.groups.map((g) => [g, g.bars.filter((b) => shown(b, g))]);
+  const ds = [d.today, d.deadline, ...vis.flatMap(([, bs]) => bs.flatMap((b) => [b.start, b.end]))].filter(Boolean).map(cmT);
+  const lo = Math.min(...ds) - 2 * CM_DAY, hi = Math.max(...ds) + 4 * CM_DAY;
+  const x = (t) => (t - lo) / (hi - lo) * 100;
+  const lines = () => [d.deadline && el("div", { class: "cm-line", style: `left:${x(cmT(d.deadline))}%` }), el("div", { class: "cm-line today", style: `left:${x(cmT(d.today))}%` })];
+  const chart = el("div", { class: "cm-chart" });
+  const axis = el("div", { class: "cm-track" });
+  const marks = [[cmT(d.today), "сегодня"]];
+  if (d.deadline) marks.push([cmT(d.deadline), `срок ${cmDate(d.deadline)}`]);
+  const near = marks.length === 2 && Math.abs(x(marks[0][0]) - x(marks[1][0])) < 12;      // подписи рядом — в разные стороны
+  marks.sort((a, b) => a[0] - b[0]);
+  marks.forEach(([t, s], i) => axis.append(el("span", { class: near ? (i ? "first" : "last") : "", text: s, style: `left:${x(t)}%;top:0` })));
+  const axis2 = el("div", { class: "cm-track" });
+  for (let i = 0; i <= 6; i++) {
+    const t = lo + (hi - lo) * i / 6;
+    axis2.append(el("span", { class: i === 0 ? "first" : i === 6 ? "last" : "", style: `left:${i / 6 * 100}%`, text: cmDate(new Date(t).toISOString().slice(0, 10)) }));
+  }
+  chart.append(el("div", { class: "cm-axis" }, el("div"), axis2), el("div", { class: "cm-axis" }, el("div"), axis));
+  for (const [g, bars] of vis) {
+    const hidden = g.bars.length - bars.length;
+    const box2 = el("details", { class: "cm-group", open: cm.closed.has(g.key) ? null : "" });
+    const sum = el("summary", {}, g.title + " ", el("span", { class: "muted", text: bars.length + (hidden ? ` · ещё ${hidden} закрыто` : "") }));
+    box2.addEventListener("toggle", () => { if (box2.open) cm.closed.delete(g.key); else cm.closed.add(g.key); });
+    box2.append(sum);
+    if (!bars.length) box2.append(el("div", { class: "none", text: hidden ? "Незакрытых нет." : "Таких задач в проекте ПланФикса нет." }));
+    for (const b of bars) {
+      const track = el("div", { class: "cm-track" }, ...lines());
+      const dl = d.deadline ? cmT(d.deadline) : Infinity;
+      const s = b.start ? cmT(b.start) : (b.end ? cmT(b.end) : cmT(d.today)), e = b.end ? Math.max(cmT(b.end), s) : Math.max(s, cmT(d.today));
+      const kind = b.state;
+      const undated = !b.start && !b.end;           // отгружено, но даты нет — полосу рисовать не из чего
+      const seg = (from, to, cls) => track.append(el("div", { class: "cm-bar " + cls, style: `left:${x(from)}%;width:${Math.max(0, x(to) - x(from))}%` }));
+      if (undated) { /* только подпись */ } else if (b.end && e > dl) { if (s < dl) { seg(s, dl, kind + " cut-r"); seg(dl, e, "late cut-l"); } else seg(s, e, "late"); } else seg(s, e, kind);
+      const note = undated ? (b.no_plan ? "нет прогноза" : "отгружена, даты нет") : b.ready && d.from_spec ? `собрана, не отгружена${b.late ? `, +${b.late} дн.` : ""}` : b.no_plan ? "нет даты" : b.late ? `+${b.late} дн.` + (b.stale ? ", дата прошла" : "") : b.stale ? "дата прошла" : "";
+      if (undated) track.append(el("span", { class: "cm-days", style: "left:0", text: note }));
+      else if (note) { const right = x(e) > (note.length > 20 ? 76 : note.length > 9 ? 84 : 94); track.append(el("span", { class: "cm-days" + (right ? " left" : ""), style: `left:${right ? x(s) : x(e)}%`, text: note })); }
+      const row = el("button", { class: "cm-row", type: "button", "data-id": String(b.id), "aria-expanded": String(cm.open === b.id), title: `${b.label} ${b.supplier} ${b.title}` },
+        el("span", { class: "cm-name" }, el("b", { text: b.label }), [b.supplier, b.title].filter(Boolean).join(" · ")), track);
+      row.addEventListener("click", () => { cm.open = cm.open === b.id ? null : b.id; renderReport(); const r = $("cm-body").querySelector(`[data-id="${b.id}"]`); if (r) r.focus({ preventScroll: true }); });
+      box2.append(row);
+      if (cm.open === b.id) box2.append(cmCard(g, b));
+    }
+    chart.append(box2);
+  }
+  out.push(el("div", { class: "cm-scroll" }, chart));
+  const left = body.querySelector(".cm-scroll") ? body.querySelector(".cm-scroll").scrollLeft : 0;
+  body.replaceChildren(...out);
+  body.querySelector(".cm-scroll").scrollLeft = left;
+}
+
+$("cm-filter").addEventListener("click", (e) => { const b = e.target.closest("[data-f]"); if (b) { cm.filter = b.dataset.f; renderReport(); } });
+$("cm-refresh").addEventListener("click", () => loadReport(true));
+function cmBaseHint() {
+  const f = $("cm-form");
+  f.base_sum.placeholder = f.base.value === "contract" && cm.d && cm.d.contract_sum ? `${cmMoney(cm.d.contract_sum)} из NocoDB` : "стоимость партий из NocoDB";
+}
+$("cm-form").base.addEventListener("change", cmBaseHint);
+$("cm-terms").addEventListener("click", () => {
+  const f = $("cm-form"), t = (cm.d && cm.d.terms) || {};
+  for (const k of ["rate", "base_sum", "cap", "deadline", "shipped", "note"]) f[k].value = t[k] ?? "";
+  f.base.value = t.base || "contract";
+  cmBaseHint();
+  const reg = (cm.d && cm.d.registry) || {};
+  $("cm-hint").textContent = [reg.penalty && "Пени по NocoDB: " + reg.penalty, reg.term && "Срок по NocoDB: " + reg.term].filter(Boolean).join("\n\n");
+  $("cm-hint").hidden = !$("cm-hint").textContent;
+  f.hidden = !f.hidden;
+  if (!f.hidden) f.rate.focus();
+});
+$("cm-cancel").addEventListener("click", () => { $("cm-form").hidden = true; });
+$("cm-form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const f = e.target, my = cm.for;
+  try {
+    await api(clientPath(`/tenders/${state.tender}/contract-map/terms`), {}, { method: "POST", headers: { "Content-Type": "application/json", "X-SupplyBro": "1" }, body: JSON.stringify(Object.fromEntries(new FormData(f))) });
+  } catch (err) { toast("Не сохранено: " + err.message, true); return; }
+  if (my !== cm.for) return;
+  f.hidden = true;
+  toast("Условия сохранены, отчёт пересчитан");
+  loadReport();
+});
+
 // ---------- вкладки конкурса (0.30.0) ----------
 // «Конкурс» (документы, анализ, NocoDB, спецификация), «Закупка» (предложения, спецификация, цены), «Письма» (0.35.0),
 // «Заявка», «Чат»; видна одна вкладка (разделы чужих вкладок скрыты CSS по main[data-tab] и section[data-group]).
 // 0.38.0: вид «по позициям» и «☰ одной страницей» убраны (пользователь 26.11.2026: «работают некорректно, раздувают код»). Выбор запоминается в браузере (sb.tab); без выбора — по роли: кто не загружает
 // документы, но вносит цены (закупщик), — «Закупка», остальные — «Конкурс». Вкладка без видимых разделов скрыта.
 const TAB_KEY = "sb.tab";
-const TABS = ["tender", "spec", "purchase", "web", "bid", "chat"];
+const TABS = ["tender", "spec", "purchase", "web", "bid", "reports", "chat"];
 // Раздел может быть в нескольких вкладках (data-group="tender purchase": спецификация — и в «Конкурсе», и в «Закупке»,
 // 0.30.1 — закупщику позиции нужны под рукой).
 function tabSections(tab) { return [...document.querySelectorAll(`main > section[data-group~="${tab}"]`)]; }
@@ -6470,6 +6668,7 @@ function setTab(tab, remember = true) {
   }
   if (remember) storageSet(TAB_KEY, tab);
   ensureRequests();
+  ensureReport();
 }
 // Перейти к разделу: сначала его вкладка (если не «одной страницей»), потом прокрутка к нему.
 function goTo(id) {

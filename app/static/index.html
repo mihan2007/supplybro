@@ -133,9 +133,10 @@
       <nav class="panel jump-nav" id="jump-nav" aria-label="Вкладки конкурса">
         <a class="jump" href="#" data-tab="tender">Конкурс</a>
         <a class="jump" href="#" data-tab="spec" title="Спецификация конкурса из NocoDB и наши поставщики по брендам">Спецификация</a>
-        <a class="jump" href="#" data-tab="purchase" title="Предложения поставщиков, загрузка КП и скриншотов, письма поставщикам">Закупка <span class="jump-badge" id="mail-badge" hidden></span></a>
+        <a class="jump" href="#" data-tab="purchase" title="Предложения поставщиков, загрузка КП и скриншотов, письма поставщикам">Расчёт <span class="jump-badge" id="mail-badge" hidden></span></a>
         <a class="jump" href="#" data-tab="web" title="Поиск цен в интернете: Россия и зарубеж, со ссылками">Интернет</a>
         <a class="jump" href="#" data-tab="bid">Заявка</a>
+        <a class="jump" href="#" data-tab="reports" title="Карта исполнения контракта: сроки, заказы, отгрузка и риск пеней по данным ПланФикса">Отчёты</a>
         <a class="jump" href="#" data-tab="chat">Чат</a>
       </nav>
     </div>
@@ -466,6 +467,34 @@
       </div>
     </section>
 
+    <!-- Отчёты (0.53.0): карта исполнения контракта — задачи проекта ПланФикса на одной шкале, риск пеней -->
+    <section class="panel" id="reports" data-group="reports" hidden>
+      <div class="section-head">
+        <h2>Карта исполнения контракта <span class="muted" id="cm-info"></span></h2>
+        <div class="section-tools">
+          <div class="seg" id="cm-filter">
+            <button type="button" data-f="open" class="on">Незакрытые</button>
+            <button type="button" data-f="all">Все</button>
+          </div>
+          <button class="btn small" id="cm-terms" type="button" hidden>Условия договора</button>
+          <button class="btn small" id="cm-refresh" type="button">Обновить</button>
+        </div>
+      </div>
+      <div class="status" id="cm-status"></div>
+      <form class="cm-form" id="cm-form" autocomplete="off" hidden>
+        <label>Пени, % в день<input name="rate" inputmode="decimal" placeholder="например, 0,1"></label>
+        <label>Считать от<select name="base"><option value="contract">всей цены договора</option><option value="part">стоимости просроченной части</option></select></label>
+        <label>Сумма базы, ₽ (если не из NocoDB)<input name="base_sum" inputmode="decimal"></label>
+        <label>Предел пеней, %<input name="cap" inputmode="decimal" placeholder="нет предела"></label>
+        <label>Срок по подписанному допсоглашению<input name="deadline" type="date"></label>
+        <label>Последняя партия поставлена<input name="shipped" type="date"></label>
+        <label class="wide">Пункт договора, комментарий<input name="note" maxlength="500"></label>
+        <div class="wide muted" id="cm-hint" hidden></div>
+        <div class="cm-form-actions"><button class="btn small primary" type="submit">Сохранить</button><button class="btn small" id="cm-cancel" type="button">Отмена</button></div>
+      </form>
+      <div id="cm-body"></div>
+    </section>
+
     <!-- Вопросы по документации (чат): ответы только по документам конкурса, со ссылками -->
     <section class="panel" id="chat" data-group="chat" hidden>
       <div class="section-head">
@@ -761,7 +790,7 @@
       </div>
       <details class="help"><summary>ⓘ Как сайт разбирает почту</summary><p class="muted small">Ответы на запросы сайт сам
         относит к конкурсам (по ответу на письмо, метке [SB-…] в теме, отправителю, номеру конкурса) и отдаёт в разбор
-        цен — они появляются во вкладке «Закупка» конкурса. Здесь — письма от поставщиков, которые не удалось отнести
+        цен — они появляются во вкладке «Расчёт» конкурса. Здесь — письма от поставщиков, которые не удалось отнести
         однозначно: выберите конкурс.</p></details>
       <div class="ib-list" id="ib-list"></div>
       <details class="ib-skipped" id="ib-skipped" hidden>

@@ -6,8 +6,8 @@
 В группе только сотрудники — Тиму видны все клиенты и конкурсы.
 
 Как устроено:
-  * Адреса /api/bot/... — ТОЛЬКО ЧТЕНИЕ (единственный POST — /api/bot/ask, вопрос в чат по документам). Ничего не
-    меняют ни в NocoDB, ни в папках, писем не отправляют.
+  * Адреса /api/bot/... — ТОЛЬКО ЧТЕНИЕ (POST — /api/bot/ask, вопрос в чат по документам, и /api/bot/prompts,
+    стандартные тексты промтов самого Тима: правку администратора он изменить не может). Ничего не меняют ни в NocoDB, ни в папках, писем не отправляют.
   * Вход — по ключу: заголовок «Authorization: Bearer <ключ>». Ключ — файл BOT_API_KEY_FILE в secrets/ (создаёт run.sh),
     в контейнере — /run/secrets/bot_api_key. Тот же ключ кладётся в настройки Тима. Нет файла / пустой — вход выключен.
   * Тим работает от имени служебной учётной записи «tim-bot» (роль «Закупщик», все клиенты): проходная
@@ -24,6 +24,8 @@
   GET  /api/bot/spec_by_order?order=94448              — запасной поиск спецификации по ссылке на заказ (0.51.1)
   GET  /api/bot/spec?ref=К954[&order=94448|&position=5] — спецификация для проверки заказов (0.51.0; у «Нашей» —
        из старой базы pf3o1felxit8s5b, где закупщики ведут фактический товар и замены)
+  GET  /api/bot/prompts                                 — правки промтов Тима из админ-панели (0.54.0)
+  POST /api/bot/prompts  {"prompts": {"tim.system": "…"}} — стандартные тексты Тима, чтобы админ видел их на сайте
   POST /api/bot/ask  {"ref": "К948", "question": "...", "chat": "<id чата Telegram>"}  — вопрос по документам
 """
 
@@ -459,6 +461,23 @@ async def bot_spec_by_order(order: str, client: str = "main"):
                                             f"(просмотрено {scanned} из {len(tables)})", **info})
     tid, title = found[0]
     return {**info, "tender": {"internal": title}, **(await _spec_payload(noco, tid, order, ""))}
+
+
+# ---------- промты Тима (0.54.0) ----------
+
+@router.get("/prompts")
+def bot_prompts():
+    """Правки из админ-панели («Промты для чат-бота Тим»). Тим спрашивает раз в полминуты."""
+    from . import prompt_store
+    return {"prompts": prompt_store.tim_prompts()}
+
+
+@router.post("/prompts")
+def bot_prompts_bases(data: dict = Body(...)):
+    """Тим присылает свои стандартные тексты (файлы его папки config/), когда они отличаются от известных сайту."""
+    from . import prompt_store
+    texts = data.get("prompts")
+    return {"accepted": prompt_store.tim_set_bases(texts if isinstance(texts, dict) else {})}
 
 
 # ---------- вопрос по документам ----------

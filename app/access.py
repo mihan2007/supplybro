@@ -115,6 +115,8 @@ RULES = [
     (re.compile(r"^/suppliers/\d+$"), "purchase", "изменил поставщика в базе"),
     (re.compile(r"^/suppliers/\d+/status$"), "purchase", "сменил статус поставщика («Не работаем»)"),
     (re.compile(r"^/suppliers/\d+/delete$"), "offers", "удалил поставщика из базы"),
+    # «Карта исполнения контракта» (0.53.0): ставка пеней, срок по допсоглашению, факт отгрузки.
+    (re.compile(r"^/tenders/\d+/contract-map/terms$"), "analyze", "изменил условия карты исполнения контракта"),
     (re.compile(r"^/chat$"), "chat", "задал вопрос в чате"),
     (re.compile(r"^/chat/clear$"), "chat", "очистил историю чата"),
 ]

@@ -362,7 +362,8 @@ def prompts_item(request: Request, client: str, key: str, entity: str = ""):
 
 def _prompt_event(me: dict, request: Request, client: dict, entity: dict | None, key: str, custom: bool) -> None:
     p = prompt_store.registry()[key]
-    where = client["name"] + (f" · {entity['name']}" if entity else "")
+    where = "все клиенты" if p.shared else client["name"] + (f" · {entity['name']}" if entity else "")
+    entity = None if p.shared else entity
     auth.event(me, None, "промт изменён" if custom else ("промт: правка юр. лица убрана" if entity
                                                           else "промт: стандартный текст"),
                f"{where} · {prompt_store.SECTION_TITLES.get(p.section, '')} · {p.title}", _ip(request))

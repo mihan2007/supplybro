@@ -4,6 +4,8 @@
 
 ## Вкладки сейчас
 
+- С 0.53.0 — ещё вкладка `reports` «Отчёты» (`docs/reports.md`), видна при записи в NocoDB и включённом разделе «card».
+- С 0.52.1 (23.12.2026) вкладка `purchase` на сайте называется «Расчёт»; ниже и в других описаниях она — «Закупка».
 - Вкладки с 0.43.0 (пользователь 26.11.2026): `TABS` = tender, spec, purchase, web, bid, chat; `#prices` —
   data-group `web` («Интернет»); вкладки `mail` нет (`setTab("mail")` → purchase), `#requests` — в «Закупке»
   (с 0.45.3 — первым, CSS order 1; «Предложения» — order 2) с подвкладками `#rq-subtabs` (`data-sub` threads / pos / new / sent на `#requests`, скрытие — CSS,

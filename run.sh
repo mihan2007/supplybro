@@ -134,6 +134,16 @@ fi
 chown 1000:1000 "$BOT_API_KEY_FILE" 2>/dev/null || true
 chmod 600 "$BOT_API_KEY_FILE" 2>/dev/null || true
 
+# 3а-5. Ключ ПланФикса для вкладки «Отчёты» (0.53.0). Нет — создаём пустой файл: сайт работает, отчёт просит ключ.
+PLANFIX_KEY_FILE="${PLANFIX_KEY_FILE:-./secrets/API_key_PlanFix.txt}"
+if [ ! -s "$PLANFIX_KEY_FILE" ]; then
+  mkdir -p "$(dirname "$PLANFIX_KEY_FILE")"
+  [ -e "$PLANFIX_KEY_FILE" ] || : > "$PLANFIX_KEY_FILE"
+  echo "Нет ключа ПланФикса ($PLANFIX_KEY_FILE) — вкладка «Отчёты» попросит его вписать, остальное работает."
+fi
+chown 1000:1000 "$PLANFIX_KEY_FILE" 2>/dev/null || true
+chmod 600 "$PLANFIX_KEY_FILE" 2>/dev/null || true
+
 # Прокси и зеркало пакетов для сборки «коробок» (сайта и Dropbox).
 #    Прокси передаётся в обоих написаниях: apt читает строчные http_proxy/https_proxy, pip — любые.
 BUILD_ARGS=(

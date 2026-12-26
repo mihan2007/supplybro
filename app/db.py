@@ -112,6 +112,17 @@ CREATE TABLE IF NOT EXISTS client_bases (
     updated_by        TEXT NOT NULL DEFAULT '',
     updated_at        REAL
 );
+
+-- Условия «Карты исполнения контракта» (0.53.0): ставка и база пеней, срок по допсоглашению, факт отгрузки (JSON).
+CREATE TABLE IF NOT EXISTS contract_terms (
+    client_id   TEXT NOT NULL,
+    base_id     TEXT NOT NULL,                  -- база NocoDB: в другой базе тот же номер — другой конкурс
+    internal    TEXT NOT NULL,
+    terms       TEXT NOT NULL,
+    updated_by  TEXT NOT NULL DEFAULT '',
+    updated_at  REAL,
+    PRIMARY KEY (client_id, base_id, internal)
+);
 """
 
 
@@ -449,6 +460,23 @@ def assign_chat_owners() -> int:
 
 
 # ---------- записи NocoDB ----------
+
+def contract_terms(client_id: str, base_id: str, internal: str) -> dict:
+    """Условия карты исполнения контракта: {terms, updated_by, updated_at}; не вписывали — terms = {}."""
+    with connect() as con:
+        row = con.execute("SELECT * FROM contract_terms WHERE client_id=? AND base_id=? AND internal=?",
+                          (client_id, base_id, internal)).fetchone()
+    if not row:
+        return {"terms": {}, "updated_by": "", "updated_at": None}
+    return {"terms": json.loads(row["terms"]), "updated_by": row["updated_by"], "updated_at": row["updated_at"]}
+
+
+def save_contract_terms(client_id: str, base_id: str, internal: str, terms: dict) -> None:
+    with connect() as con:
+        con.execute("INSERT OR REPLACE INTO contract_terms(client_id, base_id, internal, terms, updated_by, updated_at) "
+                    "VALUES (?,?,?,?,?,?)", (client_id, base_id, internal, json.dumps(terms, ensure_ascii=False),
+                                             ACTOR.get() or "", time.time()))
+
 
 def noco_link(client_id: str, internal: str, *, base_id: str) -> dict | None:
     """Запись NocoDB конкурса, которую знает сайт, — только в базе base_id (текущей базе клиента, 0.21.0).

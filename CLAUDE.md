@@ -45,6 +45,7 @@
 | Прайсы, предложения, поставщики | `app/pricelists.py`, `offers.py`, `supplier_brands.py`, `supplier_base.py` | `docs/purchase.md` |
 | Почта поставщикам | `app/mail.py`, `mail_inbox.py`, `mail_templates.py`, `supplier_requests.py`, `supplier_threads.py` | `docs/mail.md` |
 | Подготовка заявки | `app/bid/` | `docs/bid.md` |
+| Отчёты: карта исполнения контракта | `app/contract_map.py`, `app/planfix.py` | `docs/reports.md` |
 | Обработчик задач, база сайта | `app/worker.py`, `db.py`, `jobctl.py` | `docs/jobs.md` |
 | NocoDB | `app/nocodb.py`, `noco_tables.py`, `noco_bases.py`, `spec_delete.py`, `app/analysis/noco_write.py`, `tools/nocodb_client.py` | `docs/nocodb.md` |
 | Клиенты, ключи, скрипты старого проекта | `config/clients.json`, `secrets/`, `tools/` | `docs/config.md` |

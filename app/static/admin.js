@@ -591,8 +591,12 @@ async function loadPrompts() {
   } catch (err) { setStatus("p-status", "Не удалось загрузить промты: " + err.message, true); }
 }
 
+// Выбрано юр. лицо и промт — его (общие промты Тима от клиента и юр. лица не зависят, 0.54.0).
+function promptEnt(it) { return Boolean(pr.entity) && !it.shared; }
+
 function promptPills(it) {
-  if (it.custom) return [el("span", { class: "pill warn", text: pr.entity ? "своё у юр. лица" : "изменён" }),
+  if (it.shared && !it.ready) return [el("span", { class: "pill", text: "Тим ещё не передал текст" })];
+  if (it.custom) return [el("span", { class: "pill warn", text: promptEnt(it) ? "своё у юр. лица" : "изменён" }),
     el("span", { class: "p-who", text: `${it.updated_by || "—"} · ${when(it.updated_at)}` })];
   if (pr.entity && it.client_custom) return [el("span", { class: "pill role-admin", text: "как у клиента: изменён" }),
     el("span", { class: "p-who", text: `${it.client_updated_by || "—"} · ${when(it.client_updated_at)}` })];
@@ -610,7 +614,7 @@ function renderPrompts() {
     const box = el("details", { class: "u-group p-group", "data-section": sec.key });
     box.open = Boolean(q || only || pr.open.has(sec.key));
     box.addEventListener("toggle", () => { if (!q && !only) box.open ? pr.open.add(sec.key) : pr.open.delete(sec.key); });
-    const changed = (sec.custom ? ` · ${pr.entity ? "своих у юр. лица" : "изменено"}: ${sec.custom}` : "")
+    const changed = (sec.custom ? ` · ${pr.entity && sec.key !== "tim" ? "своих у юр. лица" : "изменено"}: ${sec.custom}` : "")
       + (pr.entity && sec.client_custom ? ` · как у клиента: ${sec.client_custom}` : "");
     box.append(el("summary", { class: "g-head" },
       el("div", {}, el("h3", { text: sec.title }), el("div", { class: "g-sub", text: sec.about })),
@@ -640,9 +644,10 @@ $("p-only").addEventListener("change", renderPrompts);
 
 function fillPromptEditor(it) {
   pr.item = it;
+  const ent = promptEnt(it);
   $("pe-status").classList.remove("warn");
   $("pe-title").textContent = it.title;
-  $("pe-sub").textContent = `${promptWhere()} · ${it.section_title} · модель: ${it.model}`;
+  $("pe-sub").textContent = `${it.shared ? "общий для всех клиентов" : promptWhere()} · ${it.section_title} · модель: ${it.model}`;
   $("pe-about").textContent = it.about;
   const marks = it.marks || [];
   $("pe-marks").hidden = !marks.length;
@@ -652,13 +657,18 @@ function fillPromptEditor(it) {
       ` — ${m.what}` + (m.required ? " (обязательна)" : " (можно убрать)"))));
   $("pe-guard").hidden = !it.guard;
   $("pe-reset").hidden = !it.custom;
-  $("pe-reset").textContent = pr.entity ? "Убрать правку юр. лица" : "Вернуть стандартный";
-  $("pe-client").hidden = !(pr.entity && it.inherited_from === "client");
+  $("pe-reset").textContent = ent ? "Убрать правку юр. лица" : "Вернуть стандартный";
+  $("pe-client").hidden = !(ent && it.inherited_from === "client");
   const inh = it.inherited_from === "client"
     ? `текст клиента (изменён: ${it.client_updated_by || "—"}, ${when(it.client_updated_at)})` : "стандартный текст";
   $("pe-state").textContent = it.custom
-    ? `${pr.entity ? "Своя правка юр. лица" : "Изменён"}: ${it.updated_by || "—"}, ${when(it.updated_at)}` + (pr.entity ? ` · без неё — ${inh}` : "")
-    : (pr.entity ? `Своей правки нет — действует ${inh}` : "Стандартный текст");
+    ? `${ent ? "Своя правка юр. лица" : "Изменён"}: ${it.updated_by || "—"}, ${when(it.updated_at)}` + (ent ? ` · без неё — ${inh}` : "")
+    : (ent ? `Своей правки нет — действует ${inh}` : "Стандартный текст");
+  if (it.shared) {
+    $("pe-state").textContent = !it.ready ? "Тим ещё не передал сайту свой текст — править пока нельзя"
+      : $("pe-state").textContent + (!it.tim_seen_at ? "" : it.tim_has ? ` · Тим работает с этим текстом (связь: ${when(it.tim_seen_at)})`
+        : ` · Тим ещё не забрал этот текст (последняя связь: ${when(it.tim_seen_at)})`);
+  }
   renderPromptHistory(it.history || []);
 }
 
@@ -675,7 +685,7 @@ $("pe-text").addEventListener("input", promptCount);
 function renderPromptHistory(list) {
   const box = $("pe-history");
   $("pe-hist-box").hidden = !list.length;
-  const undo = pr.entity ? "правка юр. лица убрана" : "возвращён стандартный";
+  const undo = pr.item && promptEnt(pr.item) ? "правка юр. лица убрана" : "возвращён стандартный";
   box.replaceChildren(...list.map((h) => {
     const b = el("button", { type: "button", class: "btn ghost small", text: "В редактор" });
     b.addEventListener("click", () => loadPromptVersion(h));
@@ -720,9 +730,11 @@ async function savePrompt() {
     $("pe-text").value = d.item.text;
     pr.loaded = d.item.text;
     promptCount();
-    const same = pr.entity ? "Текст совпадает с тем, что действует без правки юр. лица, — правка снята."
+    const same = promptEnt(d.item) ? "Текст совпадает с тем, что действует без правки юр. лица, — правка снята."
       : "Текст совпадает со стандартным — правка снята.";
-    const what = !d.changed ? "Без изменений." : d.custom ? "Сохранено — действует с ближайшей новой задачи." : same;
+    const what = !d.changed ? "Без изменений." : d.custom ? (d.item.shared
+      ? "Сохранено — Тим возьмёт новый текст в течение минуты, перезапускать ничего не нужно."
+      : "Сохранено — действует с ближайшей новой задачи.") : same;
     const warn = (d.warnings || []).map((w) => "⚠ " + w).join(" ");
     setStatus("pe-status", [what, warn].filter(Boolean).join(" "));
     $("pe-status").classList.toggle("warn", Boolean(warn));      // сохранено, но с предупреждением — не красным
@@ -750,7 +762,10 @@ $("pe-client").addEventListener("click", () => {
 });
 $("pe-reset").addEventListener("click", async () => {
   if (!pr.item) return;
-  const ask = pr.entity
+  const ent = promptEnt(pr.item);
+  const ask = pr.item.shared
+    ? `Вернуть стандартный текст «${pr.item.title}»? Правка удалится (в истории останется), Тим вернётся к своему тексту в течение минуты.`
+    : ent
     ? `Убрать правку «${pr.item.title}» у ${promptEntityName()}? Снова будет действовать ${pr.item.inherited_from === "client" ? "текст клиента" : "стандартный текст"} (правка останется в истории).`
     : `Вернуть стандартный текст «${pr.item.title}» для клиента «${promptClientName()}»? Правка удалится (в истории останется). Юр. лица со своей правкой её сохранят.`;
   if (!confirm(ask)) return;
@@ -760,8 +775,8 @@ $("pe-reset").addEventListener("click", async () => {
     $("pe-text").value = d.item.text;
     pr.loaded = d.item.text;
     promptCount();
-    setStatus("pe-status", pr.entity ? "Правка юр. лица убрана." : "Возвращён стандартный текст.");
-    toast(`«${d.item.title}»: ${pr.entity ? "правка юр. лица убрана" : "стандартный текст"}`);
+    setStatus("pe-status", ent ? "Правка юр. лица убрана." : "Возвращён стандартный текст.");
+    toast(`«${d.item.title}»: ${ent ? "правка юр. лица убрана" : "стандартный текст"}`);
     loadPrompts();
   } catch (err) { setStatus("pe-status", err.message, true); }
 });

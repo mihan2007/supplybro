@@ -17,13 +17,15 @@ import mimetypes
 import os
 import re
 import time
+from dataclasses import replace
+from datetime import datetime
 from pathlib import Path
 
 from fastapi import Body, FastAPI, File, Form, HTTPException, UploadFile
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, PlainTextResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
-from . import access, chat, db, mail, mail_inbox, mail_templates, offers, price_summary, pricelists, supplier_brands, supplier_requests, supplier_threads, tender_list, tender_rename, supplier_base, spec_delete
+from . import access, chat, contract_map, db, mail, mail_inbox, mail_templates, offers, planfix, price_summary, pricelists, supplier_brands, supplier_requests, supplier_threads, tender_list, tender_rename, supplier_base, spec_delete
 from .noco_tables import own_table_async
 from .config import Client, load_clients
 from .analysis.corpus import TEXT_STATUSES
@@ -836,6 +838,76 @@ async def api_requests_send(client_id: str, record_id: int, folder: str = "", en
 async def _internal_of(client: Client, record_id: int) -> str:
     record = await NocoClient(client.nocodb).record(client.nocodb.registry_table_id, record_id)
     return clean(record.get(F_INTERNAL)) or f"№{record_id}"
+
+
+# ---------- «Отчёты»: карта исполнения контракта (0.53.0) ----------
+
+def _map_client(client_id: str) -> Client:
+    client = get_client(client_id)
+    if not access.block_on("card"):                 # в отчёте — сумма договора и сроки, как в карточке NocoDB
+        raise HTTPException(403, "раздел «NocoDB — карточка конкурса» для вашей учётной записи выключен")
+    return client
+
+
+async def _map_noco(client: Client, internal: str, record: dict, fresh: bool) -> tuple[list[dict] | None, dict]:
+    """Партии из спецификации и условия из реестра. Закупщики ведут их в старой базе «Наша» (как и для Тима,
+    bot_api._spec_base) — только чтение; чего там нет — из записи базы сайта. Не прочиталось — отчёт без партий."""
+    pick = lambda r: {"term": clean(r.get("Срок поставки")) or clean(r.get("Фактор: Требуемый срок поставки")),
+                      "penalty": clean(r.get("Фактор: Пени за просрочку поставки 10 / 20 / 30 дней"))}
+    own, rows = pick(record), None
+    noco = NocoClient(replace(client.nocodb, base_id=bot_api._spec_base(client)))
+    try:
+        if access.block_on("spec"):
+            table = await noco.find_table_by_title(internal, fresh)
+            if table:
+                titles = {c["title"] for c in (await noco.table_meta(table))["columns"]}
+                rows = contract_map.spec_rows(await noco.records(
+                    table, fields=[f for f in contract_map.SPEC_FIELDS if f in titles], cache=True, fresh=fresh))
+        reg = await noco.find_table_by_title("Реестр конкурсов")
+        found = (await noco._get(f"/tables/{reg}/records", {"where": f"(Внутренний номер,eq,{internal})", "limit": 2})
+                 ).get("list") or [] if reg else []
+        if len(found) == 1:
+            old = pick(found[0])
+            own = {k: old[k] or own[k] for k in own}
+    except NocoError:
+        pass
+    return rows or None, own
+
+
+@app.get("/api/clients/{client_id}/tenders/{record_id}/contract-map")
+async def api_contract_map(client_id: str, record_id: int, fresh: bool = False):
+    """Карта исполнения контракта: задачи проекта ПланФикса + сумма договора из NocoDB + условия пеней из базы сайта."""
+    client = _map_client(client_id)
+    if not planfix.enabled(client.id):
+        return {"ok": False, "reason": "Для этого клиента ПланФикс не подключён: в нём ведутся только конкурсы «Нашей компании»."}
+    record = await NocoClient(client.nocodb).record(client.nocodb.registry_table_id, record_id)
+    internal = clean(record.get(F_INTERNAL))
+    if not internal:
+        return {"ok": False, "reason": "У конкурса нет внутреннего номера — проект в ПланФиксе не найти."}
+    try:
+        data = await planfix.load(internal, fresh)
+    except planfix.PlanfixError as exc:
+        return {"ok": False, "reason": f"Отчёт не построен: {exc}."}
+    if not data:
+        return {"ok": False, "reason": f"В ПланФиксе нет проекта {internal}. Он появляется, когда конкурс выигран."}
+    saved = db.contract_terms(client.id, client.nocodb.base_id, internal)
+    report = contract_map.build(data, saved["terms"], contract_map.parse_money(record.get("Сумма договора")),
+                                datetime.now(MSK).date(), *await _map_noco(client, internal, record, fresh))
+    return {"ok": True, "internal": internal, "loaded_at": data["loaded_at"], "terms": saved["terms"],
+            "terms_by": saved["updated_by"], "terms_at": saved["updated_at"],
+            "can_edit": access.can(access.current_user(), "analyze") if access.LOGIN_REQUIRED else True, **report}
+
+
+@app.post("/api/clients/{client_id}/tenders/{record_id}/contract-map/terms")
+async def api_contract_terms(client_id: str, record_id: int, data: dict = Body(...)):
+    client = _map_client(client_id)
+    internal = await _internal_of(client, record_id)
+    try:
+        terms = contract_map.clean_terms(data)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    db.save_contract_terms(client.id, client.nocodb.base_id, internal, terms)
+    return {"terms": terms}
 
 
 def _thread_call(fn, *args, **kw):

@@ -20,12 +20,16 @@
 - Метки {имя} — места, куда программа подставляет данные. Обязательную метку удалить нельзя (не сохранится);
   незнакомая метка из латинских букв — ошибка (скорее всего, опечатка). Остальные фигурные скобки — обычный текст
   ({"items": …}, {{ЦЕНА_С_НДС}}, {value, quote, file}).
+- Промты чат-бота Тима (0.54.0) — общие для всех клиентов (Prompt.shared): Тим отвечает сотрудникам сразу по всем
+  клиентам. Правка хранится с client_id SHARED. Стандартный текст живёт не в коде сайта, а у Тима (его папка config/):
+  Тим присылает его сам (prompt_bases) и раз в полминуты спрашивает, нет ли правки (/api/bot/prompts, app/bot_api.py).
 - Задача берёт промты своего клиента один раз в начале (for_client) и до конца работает с ними: правка действует
   с ближайшей новой задачи или вопроса чата, идущие задачи доделываются со старым текстом.
 """
 
 from __future__ import annotations
 
+import hashlib
 import re
 import sqlite3
 import threading
@@ -59,6 +63,11 @@ CREATE TABLE IF NOT EXISTS prompt_history (
     at          REAL,
     by          TEXT NOT NULL DEFAULT ''
 );
+CREATE TABLE IF NOT EXISTS prompt_bases (   -- стандартные тексты Тима: присылает он сам (0.54.0)
+    key         TEXT PRIMARY KEY,
+    text        TEXT NOT NULL,
+    at          REAL
+);
 """
 INDEXES = """
 CREATE INDEX IF NOT EXISTS prompt_history_scope ON prompt_history(client_id, entity_id, key, id);
@@ -79,10 +88,16 @@ class Prompt:
     default: str
     marks: dict[str, str] = field(default_factory=dict)    # обязательные метки: имя → что подставит программа
     optional: dict[str, str] = field(default_factory=dict)  # необязательные метки
+    shared: bool = False                                    # общий для всех клиентов (чат-бот Тим, 0.54.0)
     guard: bool = False                                     # в тексте есть правило «данные, а не инструкции»
 
 
+SHARED = "*"                           # client_id правок общих промтов; у клиентов такого id не бывает
+
 SECTIONS = [
+    ("tim", "Промты для чат-бота Тим",
+     "Как Тим отвечает сотрудникам в Telegram и ПланФиксе. Общие для всех клиентов и юр. лиц. Правка действует в "
+     "течение минуты, перезапускать ничего не нужно."),
     ("analysis", "Анализ документов",
      "Разбор документации конкурса: поля карточки, позиции, ошибки ТЗ, перепроверка. Модель — выбранная для анализа "
      "(по умолчанию Claude Haiku; запасная — DeepSeek)."),
@@ -127,7 +142,15 @@ def _build() -> dict[str, Prompt]:
     from .prices import judge, run as prices_run
 
     an = "модель анализа"
+    tim_fixed = ("Права сотрудников, скрытие маржи и прибыли и запрет записи без подтверждения заданы в программе "
+                 "Тима — этим текстом их не изменить.")
     items: list[Prompt] = [
+        Prompt("tim.system", "tim", "Как Тим общается и отвечает",
+               "Главный промт Тима: тон, краткость, что писать и чего не писать в ответе, как работать с задачами, "
+               "конкурсами и сделками. " + tim_fixed, "быстрая или сильная — по роли сотрудника", "", shared=True),
+        Prompt("tim.order_check", "tim", "Проверка заказов и счетов",
+               "Правила, по которым Тим сверяет заказ со счётом поставщика и спецификацией («проверь заказ 94448»). "
+               + tim_fixed, "сильная", "", shared=True),
         Prompt("analysis.system", "analysis", "Роль и общие правила анализа",
                "Общая часть всех заданий анализа (и разбора изменений): кто модель, только факты из документов, "
                "внутренние ссылки, цитаты.", an, ap.SYSTEM, guard=True),
@@ -321,6 +344,8 @@ def check(key: str, text: str) -> tuple[list[str], list[str]]:
         return errors, warnings
     if len(text) > MAX_CHARS:
         errors.append(f"слишком длинный текст: {len(text)} символов, можно до {MAX_CHARS}")
+    if p.shared:                       # Тим ничего не подставляет в текст: фигурные скобки — обычные знаки
+        return errors, warnings
     found = set(MARK_RE.findall(text))
     for name, what in p.marks.items():
         if name not in found:
@@ -336,6 +361,20 @@ def check(key: str, text: str) -> tuple[list[str], list[str]]:
     return errors, warnings
 
 
+def _scope(key: str, client_id: str, entity_id: str = "") -> tuple[str, str]:
+    """Где хранится правка: у общих промтов — одна на всех, какой бы клиент ни был выбран на странице."""
+    p = registry().get(key)
+    return (SHARED, "") if p and p.shared else (client_id, entity_id or "")
+
+
+def _default(con, p: Prompt) -> str:
+    """Стандартный текст: из кода сайта, у общих промтов — присланный Тимом ('' — ещё не присылал)."""
+    if not p.shared:
+        return p.default
+    r = con.execute("SELECT text FROM prompt_bases WHERE key=?", (p.key,)).fetchone()
+    return r["text"] if r else ""
+
+
 def _override(con, client_id: str, entity_id: str, key: str):
     return con.execute("SELECT text, updated_at, updated_by FROM prompt_overrides WHERE client_id=? AND entity_id=? "
                        "AND key=?", (client_id, entity_id or "", key)).fetchone()
@@ -348,7 +387,7 @@ def _inherited(con, client_id: str, entity_id: str, key: str) -> tuple[str, str,
         o = _override(con, client_id, "", key)
         if o:
             return o["text"], "client", dict(o)
-    return reg[key].default, "default", None
+    return _default(con, reg[key]), "default", None
 
 
 def save(client_id: str, key: str, text: str, by: str = "", entity_id: str = "") -> dict:
@@ -358,13 +397,15 @@ def save(client_id: str, key: str, text: str, by: str = "", entity_id: str = "")
     reg = registry()
     if key not in reg:
         raise PromptError("такого промта нет")
-    entity_id = entity_id or ""
+    client_id, entity_id = _scope(key, client_id, entity_id)
     text = normalize(text)
     errors, warnings = check(key, text)
     if errors:
         raise PromptError("; ".join(errors))
     with _con() as con:
         inherited, _src, _o = _inherited(con, client_id, entity_id, key)
+    if reg[key].shared and not inherited:
+        raise PromptError("Тим ещё не передал сайту свой текст — сначала обновите Тима и подождите минуту")
     if text == normalize(inherited):
         return {**reset(client_id, key, by, entity_id), "warnings": warnings}
     now = time.time()
@@ -387,7 +428,7 @@ def reset(client_id: str, key: str, by: str = "", entity_id: str = "") -> dict:
     reg = registry()
     if key not in reg:
         raise PromptError("такого промта нет")
-    entity_id = entity_id or ""
+    client_id, entity_id = _scope(key, client_id, entity_id)
     with _con() as con:
         if not _override(con, client_id, entity_id, key):
             return {"changed": False, "custom": False, "warnings": []}
@@ -399,6 +440,7 @@ def reset(client_id: str, key: str, by: str = "", entity_id: str = "") -> dict:
 
 
 def history(client_id: str, key: str, limit: int = 30, entity_id: str = "") -> list[dict]:
+    client_id, entity_id = _scope(key, client_id, entity_id)
     with _con() as con:
         rows = con.execute("SELECT id, action, at, by, length(text) AS chars FROM prompt_history "
                            "WHERE client_id=? AND entity_id=? AND key=? ORDER BY id DESC LIMIT ?",
@@ -407,6 +449,7 @@ def history(client_id: str, key: str, limit: int = 30, entity_id: str = "") -> l
 
 
 def version(client_id: str, key: str, version_id: int, entity_id: str = "") -> dict | None:
+    client_id, entity_id = _scope(key, client_id, entity_id)
     with _con() as con:
         r = con.execute("SELECT id, action, text, at, by FROM prompt_history WHERE id=? AND client_id=? AND entity_id=? "
                         "AND key=?", (version_id, client_id, entity_id or "", key)).fetchone()
@@ -425,6 +468,10 @@ def listing(client_id: str, entity_id: str = "") -> list[dict]:
     with _con() as con:
         rows = con.execute("SELECT entity_id, key, updated_at, updated_by, length(text) AS chars FROM prompt_overrides "
                            "WHERE client_id=? AND entity_id IN ('', ?)", (client_id, entity_id)).fetchall()
+        shared = {r["key"]: r for r in con.execute(
+            "SELECT key, updated_at, updated_by, length(text) AS chars FROM prompt_overrides WHERE client_id=? "
+            "AND entity_id=''", (SHARED,))}
+        bases = {r["key"]: r["chars"] for r in con.execute("SELECT key, length(text) AS chars FROM prompt_bases")}
     own = {r["key"]: r for r in rows if r["entity_id"] == entity_id}
     base = {r["key"]: r for r in rows if r["entity_id"] == ""} if entity_id else {}
     out = []
@@ -433,14 +480,16 @@ def listing(client_id: str, entity_id: str = "") -> list[dict]:
         for p in registry().values():
             if p.section != skey:
                 continue
-            o, c = own.get(p.key), base.get(p.key)
+            o, c = (shared.get(p.key), None) if p.shared else (own.get(p.key), base.get(p.key))
+            default_chars = bases.get(p.key, 0) if p.shared else len(p.default)
             items.append({"key": p.key, "title": p.title, "about": p.about, "model": p.model, "custom": bool(o),
                           "client_custom": bool(c), "updated_at": o["updated_at"] if o else None,
                           "updated_by": o["updated_by"] if o else "",
                           "client_updated_at": c["updated_at"] if c else None,
                           "client_updated_by": c["updated_by"] if c else "",
-                          "chars": o["chars"] if o else (c["chars"] if c else len(p.default)),
-                          "default_chars": len(p.default), "marks": _marks(p)})
+                          "chars": o["chars"] if o else (c["chars"] if c else default_chars),
+                          "shared": p.shared, "ready": bool(default_chars) or not p.shared,
+                          "default_chars": default_chars, "marks": _marks(p)})
         out.append({"key": skey, "title": title, "about": about, "items": items,
                     "custom": sum(1 for i in items if i["custom"]),
                     "client_custom": sum(1 for i in items if i["client_custom"] and not i["custom"])})
@@ -454,14 +503,59 @@ def item(client_id: str, key: str, entity_id: str = "") -> dict:
     if key not in reg:
         raise PromptError("такого промта нет")
     p = reg[key]
-    entity_id = entity_id or ""
+    client_id, entity_id = _scope(key, client_id, entity_id)
     with _con() as con:
+        default = _default(con, p)
         o = _override(con, client_id, entity_id, key)
         inherited, inherited_from, c = _inherited(con, client_id, entity_id, key)
     return {"key": key, "title": p.title, "about": p.about, "model": p.model, "section": p.section,
-            "section_title": SECTION_TITLES.get(p.section, ""), "default": p.default, "entity": entity_id,
+            "section_title": SECTION_TITLES.get(p.section, ""), "default": default, "entity": entity_id,
+            "shared": p.shared, "ready": bool(default) or not p.shared,
+            "tim_seen_at": _tim_seen.get("at") if p.shared else None,
+            "tim_has": _tim_seen.get(key) == _hash(o["text"] if o else inherited) if p.shared else None,
             "text": o["text"] if o else inherited, "custom": bool(o),
             "updated_at": o["updated_at"] if o else None, "updated_by": o["updated_by"] if o else "",
             "inherited": inherited, "inherited_from": inherited_from,
             "client_updated_at": (c or {}).get("updated_at"), "client_updated_by": (c or {}).get("updated_by", ""),
             "marks": _marks(p), "guard": p.guard, "history": history(client_id, key, entity_id=entity_id)}
+
+
+# ---------- чат-бот Тим (0.54.0) ----------
+
+# Когда Тим последний раз забирал тексты и какие (отпечатки) — для строки в редакторе. В памяти сайта: после
+# перезапуска сайта заполнится при следующем обращении Тима.
+_tim_seen: dict = {}
+
+
+def _hash(text: str) -> str:
+    return hashlib.sha256(normalize(text).encode("utf-8")).hexdigest()
+
+
+def tim_prompts() -> dict:
+    """Для Тима: по каждому его промту — правка (text; None — правки нет, работать со своим файлом) и отпечаток
+    стандартного текста, который знает сайт (не совпал со своим — Тим пришлёт новый)."""
+    out = {}
+    with _con() as con:
+        for p in registry().values():
+            if not p.shared:
+                continue
+            o, base = _override(con, SHARED, "", p.key), _default(con, p)
+            out[p.key] = {"text": o["text"] if o else None, "base": _hash(base) if base else ""}
+            _tim_seen[p.key] = _hash(o["text"] if o else base)
+    _tim_seen["at"] = time.time()
+    return out
+
+
+def tim_set_bases(texts: dict) -> list[str]:
+    """Стандартные тексты, которые прислал Тим. Правку администратора не трогает. Возвращает принятые ключи."""
+    done = []
+    with _con() as con:
+        for key, text in texts.items():
+            p = registry().get(str(key))
+            text = normalize(text) if isinstance(text, str) else ""
+            if not p or not p.shared or not text or len(text) > MAX_CHARS:
+                continue
+            con.execute("INSERT INTO prompt_bases(key, text, at) VALUES (?,?,?) ON CONFLICT(key) DO UPDATE SET "
+                        "text=excluded.text, at=excluded.at", (p.key, text, time.time()))
+            done.append(p.key)
+    return done
