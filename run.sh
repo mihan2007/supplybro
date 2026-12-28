@@ -187,6 +187,25 @@ if [ ! -d "${TENDERS_DIR:?Укажите TENDERS_DIR в .env}" ]; then
   exit 1
 fi
 
+# 3в. Основа образа (python) — один раз на диск компьютера (0.55.2). Иначе каждая сборка спрашивает Docker Hub, и если
+#     он не ответил («TLS handshake timeout», 28.12.2026), сайт не запускается, хотя скачивать нечего.
+#     Не отвечает Docker Hub — берём ту же основу с зеркала Google. На сервере — как раньше, со свежей основой.
+if [ "$machine" = laptop ]; then
+  base="$(sed -n 's/^FROM[[:space:]]*\([^[:space:]]*\).*/\1/p' Dockerfile | head -n 1)"
+  if [ -n "$base" ] && ! docker image inspect "$base" >/dev/null 2>&1; then
+    echo "Скачиваю основу сайта ($base) — один раз, это несколько минут..."
+    if ! docker pull "$base"; then
+      echo "Docker Hub не отвечает — беру с зеркала mirror.gcr.io..."
+      if docker pull "mirror.gcr.io/library/$base"; then
+        docker tag "mirror.gcr.io/library/$base" "$base"
+      else
+        echo "Основу скачать не удалось: нет связи ни с Docker Hub, ни с зеркалом. Проверьте интернет / VPN и запустите ещё раз." >&2
+        exit 1
+      fi
+    fi
+  fi
+fi
+
 # 4. Сборка образа (через прокси, если он указан в BUILD_PROXY).
 #    Первая сборка после добавления LibreOffice и распознавания текста — 5–15 минут, дальше — секунды.
 docker build --network host "${BUILD_ARGS[@]}" -t supplybro-web:dev .

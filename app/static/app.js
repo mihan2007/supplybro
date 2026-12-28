@@ -550,6 +550,7 @@ async function loadTender() {
   if (!t) return;
   anLastJob = null;
   prLastJob = null;
+  ordReset();
   rq.d = null;                            // письма другого конкурса — не показывать, загрузить заново при открытии
   rq.for = "";
   rq.att = [];                            // документы ко всем письмам — у каждого конкурса свои (0.46.0)
@@ -2847,6 +2848,14 @@ function pricelistCard(f) {
         bOff.addEventListener("click", () => doConf([...csel], false));
         sync();
         actions.append(bOk, bOff, bVat);
+        // 0.55.1: заказ прямо из документа — отмеченные позиции по ценам этого документа.
+        const sup = of.d && of.d.suppliers.find((s) => s.files.some((x) => x.id === f.id));
+        if (sup && ordCan()) {
+          const bOrd = el("button", { class: "btn small primary need-offers", type: "button", text: "🛒 Оформить заказ",
+            title: "Письмо поставщику о счёте по отмеченным позициям" });
+          bOrd.addEventListener("click", () => openOrder({ supplier: sup.key, file: f.id, pick: [...csel] }));
+          actions.append(bOrd);
+        }
         if (confN) {
           const bAllOff = el("button", { class: "btn small ghost", type: "button", text: `Снять подтверждение со всего документа (${confN})` });
           bAllOff.addEventListener("click", () => doConf(ms.filter((m) => (cells.get(String(m.pos)) || {}).confirmed).map((m) => String(m.pos)), false));
@@ -4266,6 +4275,7 @@ async function loadRequests() {
   rqSubSync();
   if (plData) renderSupplierDocs();      // «Письма без цен» — ссылки на переписку нужны нити из запросов
   if (d.can_send) loadInbox();
+  if (ord.for === state.tender) renderOrders();      // кнопки «Переписка» у заказов
 }
 
 function fillRqBoxes() {
@@ -5359,6 +5369,7 @@ async function loadOffers() {
     written: Object.values(d.cells).reduce((n, c) => n + Object.values(c).reduce((m, o) => m + o.filter((x) => x.written).length, 0), 0) };
   renderStages();
   renderOffers();
+  loadOrders();
   if (plData) renderSupplierDocs();      // 0.49.6: в карточках документов — «подтверждено» из предложений
   const busy = d.pending.length || (d.noco_job && ["queued", "running"].includes(d.noco_job.status));
   if (busy) ofTimer = setTimeout(loadOffers, 5000);
@@ -5419,7 +5430,8 @@ function ofDefs() {
     { key: "conf", label: "Лучшая подтверждённая", order: ["подтверждена", "не подтверждена", "(нет цены)"],
       values: (r) => [!r.bestPrice ? "(нет цены)" : r.confirmed ? "подтверждена" : "не подтверждена"] },
     { key: "ratio", label: "К НМЦ", order: ["≤ 85 % НМЦ", "85–100 % НМЦ", "выше НМЦ", "нет цены", "нет НМЦ"],
-      values: (r) => [!r.nmc ? "нет НМЦ" : !r.bestPrice ? "нет цены" : r.ratio <= 0.85 ? "≤ 85 % НМЦ" : r.ratio <= 1 ? "85–100 % НМЦ" : "выше НМЦ"] });
+      values: (r) => [!r.nmc ? "нет НМЦ" : !r.bestPrice ? "нет цены" : r.ratio <= 0.85 ? "≤ 85 % НМЦ" : r.ratio <= 1 ? "85–100 % НМЦ" : "выше НМЦ"] },
+    { key: "ord", label: "Заказ", values: (r) => { const o = ordOf(r.n); return [o ? o.status_text : "(не заказано)"]; } });
   return defs;
 }
 // Быстрые отборы — те же, что в «Спецификация → Цены» (0.41.1, пользователь: «экспресс-фильтры такие же, как в
@@ -5461,6 +5473,8 @@ function renderOffers() {
     "(письма — ниже) или когда КП, прайс, счёт или скриншот загружают в поле ниже (📎)." +
     (d.positions.length ? " Бренд, страну и цену вручную можно внести уже сейчас — кнопка ✏ у позиции." : "") });
   if (noOffers) $("of-tools").hidden = !d.can_write || !d.positions.length;
+  $("of-order").hidden = noOffers || !ordCan();
+  const withOrd = ordShown();
   if (noOffers && !d.positions.length) {
     $("of-write").textContent = d.pos_pending ? `Записать в NocoDB (правок ${d.pos_pending})` : "Записать в NocoDB";
     replaceSafe($("of-wrap"), emptyNote());
@@ -5500,9 +5514,9 @@ function renderOffers() {
           model: s.model, edited: s.edited, files: s.files.length }));
       return h;
     }),
-    th("best", "Лучшая цена"), th("ratio", "К НМЦ"));
+    th("best", "Лучшая цена"), th("ratio", "К НМЦ"), withOrd ? th("ord", "Заказ") : null);
   const body = el("tbody");
-  if (!rows.length) body.append(el("tr", {}, el("td", { colspan: String(8 + sups.length), class: "muted", text: "Нет позиций с такими фильтрами." })));
+  if (!rows.length) body.append(el("tr", {}, el("td", { colspan: String(9 + sups.length), class: "muted", text: "Нет позиций с такими фильтрами." })));
   for (const r of rows) {
     const ed = el("button", { class: "op-open", type: "button", title: "Окно позиции: все предложения, исправить цену, комментарии", text: "✏" });
     ed.addEventListener("click", () => openOpDlg(r.n));
@@ -5521,7 +5535,7 @@ function renderOffers() {
       el("td", { class: "num", text: [r.qty, r.unit].filter((x) => x !== null && x !== undefined && x !== "").join(" ") }),
       el("td", { class: "num", text: r.nmc ? rub(r.nmc) : "" }),
       ...sups.map((s) => offerCell(r, s, b)),
-      best, el("td", { class: "num" }, ratioBadge(r.bestPrice, r.nmc))));
+      best, el("td", { class: "num" }, ratioBadge(r.bestPrice, r.nmc)), withOrd ? ordCell(r.n) : null));
   }
   const foot = el("tr", { class: "of-total" }, el("td", { class: "stick0" }), el("td", { class: "stick1", text: "Итого по поставщику" }),
     el("td"), el("td"), el("td"), el("td"),
@@ -5529,7 +5543,7 @@ function renderOffers() {
       const t = d.totals[s.key] || { positions: 0, sum: 0, best: 0 };
       return el("td", { class: "num" }, el("div", { text: `${t.positions} поз.` }), el("div", { text: "≈ " + rub(t.sum) }),
         el("div", { class: "muted small", text: `лучших цен: ${t.best}` }));
-    }), el("td"), el("td"));
+    }), el("td"), el("td"), withOrd ? el("td") : null);
   const table = el("table", { class: "of-table" }, el("thead", {}, head), body, noOffers ? null : el("tfoot", {}, foot));
   if (noOffers) replaceSafe($("of-wrap"), emptyNote(), table);
   ofFinish(table, noOffers);
@@ -5668,15 +5682,16 @@ function ofConfCell(r, pick) {
 
 function renderOffersByPrice(rows, all, th) {
   const d = of.d;
+  const withOrd = ordShown();
   const lists = new Map(all.map((r) => [r.n, ofPriceList(r.n)]));
   const ncol = Math.max(1, Math.min(OF_PRICE_COLS, Math.max(0, ...all.map((r) => lists.get(r.n).length))));
   const head = el("tr", {}, el("th", { class: "stick0", text: "№" }), el("th", { class: "stick1", text: "Позиция" }),
     th("brand", "Бренд"), th("country", "Страна"), el("th", { text: "Кол-во" }), th("nmc", "НМЦ за ед."),
     ...Array.from({ length: ncol }, (_, i) => el("th", { class: "of-pcol", text: `Цена ${i + 1}`,
       title: i === 0 ? "Самая низкая цена по позиции" : "Цены по возрастанию" })),
-    th("conf", "Лучшая подтверждённая", "of-conf-h"), th("ratio", "К НМЦ"));
+    th("conf", "Лучшая подтверждённая", "of-conf-h"), th("ratio", "К НМЦ"), withOrd ? th("ord", "Заказ") : null);
   const body = el("tbody");
-  if (!rows.length) body.append(el("tr", {}, el("td", { colspan: String(8 + ncol), class: "muted", text: "Нет позиций с такими фильтрами." })));
+  if (!rows.length) body.append(el("tr", {}, el("td", { colspan: String(9 + ncol), class: "muted", text: "Нет позиций с такими фильтрами." })));
   let sum = 0, confN = 0, priced = 0;
   for (const r of rows) {
     const list = lists.get(r.n);
@@ -5715,13 +5730,14 @@ function renderOffersByPrice(rows, all, th) {
       ofFieldCell(r, "maker"), ofFieldCell(r, "country"),
       el("td", { class: "num", text: [r.qty, r.unit].filter((x) => x !== null && x !== undefined && x !== "").join(" ") }),
       el("td", { class: "num", text: r.nmc ? rub(r.nmc) : "" }),
-      ...cells, ofConfCell(r, pick), el("td", { class: "num" }, ratioBadge(pick && pick.o.price_rub, r.nmc))));
+      ...cells, ofConfCell(r, pick), el("td", { class: "num" }, ratioBadge(pick && pick.o.price_rub, r.nmc)),
+      withOrd ? ordCell(r.n) : null));
   }
   const foot = el("tr", { class: "of-total" }, el("td", { class: "stick0" }),
     el("td", { class: "stick1", text: "Итого по колонке «Лучшая подтверждённая»" }),
     el("td"), el("td"), el("td"), el("td"), ...Array.from({ length: ncol }, () => el("td")),
     el("td", { class: "num" }, el("div", { text: "≈ " + rub(sum) }),
-      el("div", { class: "muted small", text: `позиций: ${priced}, подтверждено: ${confN}` })), el("td"));
+      el("div", { class: "muted small", text: `позиций: ${priced}, подтверждено: ${confN}` })), el("td"), withOrd ? el("td") : null);
   return el("table", { class: "of-table of-byprice" }, el("thead", {}, head), body, el("tfoot", {}, foot));
 }
 
@@ -6073,6 +6089,396 @@ $("of-write").addEventListener("click", async () => {
     (noVat ? `\n\n⚠ У ${noVat} цен НДС не указан ни в КП, ни в письме — в комментарии NocoDB будет «НДС не указан».` : "") + "\n\nПродолжить?")) return;
   await offersAction("/offers/write", {}, (r) => `В очередь на запись: ${r.positions} цен` + (r.edits ? `, правок позиций ${r.edits}` : "") +
     ((r.over_limit || []).length ? `; по позициям ${r.over_limit.join(", ")} мест больше нет — записаны самые низкие` : ""));
+});
+
+// ---------- заказы поставщикам (0.55.0) ----------
+// Пользователь 28.12.2026: кнопка «Оформить заказ» → письмо «выставьте счёт» (по КП) или «обновите счёт»; в таблице —
+// колонка «Заказ» со статусом; ответ поставщика подхватывает опрос почты; задача для ПланФикса — одной кнопкой.
+const ord = { list: [], can: false, planfix: false, mailPoll: true, for: "", d: null, order: null, dirty: false, sending: false, timer: null, seq: 0, pt: null };
+const PF_URL = "https://russiasupply.planfix.ru";
+const ORD_BADGE = { asked: "ocr", answered: "warn", invoice: "ok", task: "ok", error: "bad", cancelled: "muted", sending: "wait" };
+
+function ordReset() {
+  if (ord.timer) { clearTimeout(ord.timer); ord.timer = null; }
+  Object.assign(ord, { list: [], can: false, for: "", d: null, order: null, pt: null, seq: ord.seq + 1 });
+  $("ord-box").hidden = true;
+}
+// 0.55.3: конкурс без записи в NocoDB (открыт папкой) — тоже; вместо номера записи 0, сервер берёт номер из имени папки.
+function ordPath(tail = "") { const t = currentTender(); return clientPath(`/tenders/${t && t.source === "nocodb" ? t.id : 0}/orders${tail}`); }
+function ordReady() { const t = currentTender(); return Boolean(t && t.folder && (t.source === "nocodb" || t.internal)); }
+function ordCan() { return ordReady() && ord.for === state.tender && ord.can; }
+function ordActive() { return ord.for === state.tender ? ord.list.filter((o) => o.active) : []; }
+function ordShown() { return ordActive().length > 0; }
+function ordOf(n) { return ordActive().find((o) => o.positions.some((p) => p.n === String(n))) || null; }
+
+async function loadOrders() {
+  const my = ++ord.seq;
+  if (ord.timer) { clearTimeout(ord.timer); ord.timer = null; }
+  if (!ordReady()) { ord.for = ""; ord.list = []; $("ord-box").hidden = true; return; }
+  const id = state.tender;
+  let d;
+  try {
+    d = await api(ordPath(), { folder: currentTender().folder });
+  } catch (err) {
+    if (my !== ord.seq || state.tender !== id) return;
+    $("ord-box").hidden = false;
+    $("ord-info").textContent = "";
+    $("ord-note").hidden = false;
+    $("ord-note").textContent = "Не удалось загрузить заказы: " + err.message;
+    replaceSafe($("ord-table"));
+    return;
+  }
+  if (my !== ord.seq || state.tender !== id) return;
+  const first = ord.for !== id;
+  Object.assign(ord, { list: d.orders, can: d.can, planfix: d.planfix, mailPoll: d.mail_poll, for: id });
+  if (of.d) renderOffers();
+  renderOrders();
+  if (first && plData) renderSupplierDocs();         // кнопка «Оформить заказ» в карточках документов
+  // Ждём ответа — раз в минуту смотрим, не пришёл ли (почту читает обработчик, раз в несколько минут).
+  if (d.orders.some((o) => o.active && o.waiting)) ord.timer = setTimeout(loadOrders, 60000);
+}
+
+function ordCell(n) {
+  const o = ordOf(n);
+  const td = el("td", { class: "ord-cell" });
+  if (!o) return td;
+  const b = el("button", { class: "ord-link", type: "button", title: o.events.join("\n") }, el("span", { class: "badge " + ORD_BADGE[o.status], text: o.status_text }));
+  b.addEventListener("click", () => $("ord-box").scrollIntoView({ behavior: "smooth", block: "center" }));
+  td.append(b, el("div", { class: "muted small", text: o.supplier_name }));
+  if (o.changes.some((c) => c.startsWith(`№ ${n}:`))) td.append(el("div", { class: "small warn-text", text: "⚠ отличается от счёта" }));
+  return td;
+}
+
+function ordFileLink(path) {
+  return el("a", { href: clientPath("/docs/file") + "?" + new URLSearchParams({ folder: currentTender().folder, path }),
+    target: "_blank", text: "🧾 " + path.split("/").pop() });
+}
+
+async function ordAct(o, tail, body, okText) {
+  try {
+    await api(ordPath(`/${o.id}/${tail}`), { folder: currentTender().folder }, jsonPost(body || {}));
+    if (okText) toast(okText);
+  } catch (err) { toast(err.message, true); }
+  await loadOrders();
+}
+
+function renderOrders() {
+  const list = ord.list;
+  $("ord-box").hidden = !list.length;
+  if (!list.length) return;
+  const act = list.filter((o) => o.active);
+  $("ord-info").textContent = `· в работе: ${act.length}` + (act.length ? ` · на сумму ≈ ${rub(act.reduce((s, o) => s + o.sum, 0))}` : "");
+  $("ord-note").hidden = ord.mailPoll;
+  $("ord-note").textContent = ord.mailPoll ? "" : "На этой копии сайта чтение почты выключено — ответы поставщиков появятся только на сервере.";
+  const head = el("tr", {}, ...["Поставщик", "Позиции", "Сумма", "Статус", "Что сделано", ""].map((x) => el("th", { text: x })));
+  const rows = list.map((o) => {
+    const st = el("td", {}, el("span", { class: "badge " + ORD_BADGE[o.status], text: o.status_text }));
+    if (o.planfix_task) st.append(el("div", { class: "small" }, el("a", { href: `${PF_URL}/task/${o.planfix_task}`, target: "_blank", rel: "noopener", text: `ПланФикс № ${o.planfix_task} ↗` })));
+    if (o.invoice_file) st.append(el("div", { class: "small" }, ordFileLink(o.invoice_file)));
+    for (const c of o.changes) st.append(el("div", { class: "small warn-text", text: "⚠ " + c }));
+    if (o.active && ord.can) for (const p of o.reply_files) {
+      const b = smallBtn("это счёт", () => ordAct(o, "invoice", { path: p }, "Счёт отмечен"));
+      st.append(el("div", { class: "small ord-file" }, ordFileLink(p), b));
+    }
+    const log = el("td", { class: "small ord-log" }, ...o.events.map((e) => el("div", { text: e })));
+    const acts = el("td", { class: "ord-acts" });
+    if (o.thread_key && thFind(o.thread_key)) acts.append(thOpenBtn(o.thread_key, "✉ Переписка"));
+    if (o.active && ord.can && o.status !== "sending") {
+      if (ord.planfix && !o.planfix_task) acts.append(smallBtn("📋 Задача в ПланФикс", () => openPfTask(o), "btn small"));
+      acts.append(smallBtn("Обновить счёт", () => openOrder({ order: o, mode: "update" })),
+        smallBtn("Новый счёт", () => openOrder({ order: o, mode: "reissue" })),
+        smallBtn("Отменить", () => {
+          if (confirm(`Отметить заказ «${o.supplier_name}» отменённым?\n\nЭто пометка на сайте: поставщику письмо не уйдёт` +
+            (o.planfix_task ? `, задача № ${o.planfix_task} в ПланФиксе не изменится` : "") + ".")) ordAct(o, "cancel", {}, "Заказ отменён");
+        }));
+    }
+    return el("tr", { class: o.active ? null : "ord-off" }, el("td", {}, el("b", { text: o.supplier_name }), el("div", { class: "muted small", text: o.to_addr })),
+      el("td", { text: o.positions.map((p) => p.n).join(", "), title: o.positions.map((p) => `№ ${p.n} ${p.name}`).join("\n") }),
+      el("td", { class: "num", text: "≈ " + rub(o.sum) }), st, log, acts);
+  });
+  replaceSafe($("ord-table"), el("thead", {}, head), el("tbody", {}, ...rows));
+}
+
+// ----- окно «Оформить заказ» -----
+function openOrder({ order = null, mode = "", supplier = "", file = "", pick = [] } = {}) {
+  ord.order = order;
+  ord.from = supplier ? { key: supplier, file, pick: new Set(pick) } : null;
+  $("ord-title").textContent = order ? `Заказ: ${order.supplier_name}` : "Оформить заказ";
+  $("ord-sup-row").hidden = Boolean(order);
+  $("ord-form").hidden = true;
+  if (!$("ord-dlg").open) $("ord-dlg").showModal();
+  if (order) return loadOrderDraft("", mode);
+  // Поставщики: сначала те, чьи цены подтверждены и ещё не заказаны.
+  const conf = (s) => ordWanted(s.key).size;
+  const sups = of.d.suppliers.filter((s) => of.d.positions.some((p) => (ofOffers(p.n, s.key)[0] || {}).price_rub))
+    .sort((a, b) => conf(b) - conf(a) || a.name.localeCompare(b.name, "ru"));
+  fillSelect($("ord-sup"), sups.map((s) => ({ value: s.key, label: s.name + (conf(s) ? ` — подтверждено позиций: ${conf(s)}` : "") })));
+  if (!sups.length) return setStatus("ord-status", "Нет ни одной цены поставщиков.", true);
+  if (supplier && sups.some((s) => s.key === supplier)) $("ord-sup").value = supplier;
+  loadOrderDraft($("ord-sup").value);
+}
+
+// Что отметить заранее: позиции, где «Лучшая подтверждённая» — цена этого поставщика, и они ещё не заказаны.
+function ordWanted(key) {
+  return new Set(of.d.positions.filter((p) => {
+    const pick = ofConfirmedPick(p.n, ofPriceList(p.n));
+    return pick && pick.count && pick.s.key === key && !ordOf(p.n);
+  }).map((p) => p.n));
+}
+
+async function loadOrderDraft(key, mode = "") {
+  const my = ord.draftSeq = (ord.draftSeq || 0) + 1;
+  $("ord-form").hidden = true;
+  setStatus("ord-status", "Готовлю письмо…");
+  const from = ord.from && ord.from.key === key ? ord.from : null;
+  let d;
+  try {
+    d = await api(ordPath("/draft"), { folder: currentTender().folder, file: from ? from.file : "", supplier: key, order: ord.order ? String(ord.order.id) : "", mode });
+  } catch (err) {
+    if (my === ord.draftSeq) setStatus("ord-status", err.message, true);
+    return;
+  }
+  if (my !== ord.draftSeq) return;
+  const want = ord.order ? null : from && from.pick.size ? from.pick : ordWanted(key);
+  for (const p of d.positions) p.on = !want || want.has(p.n);
+  ord.d = d;
+  ord.dirty = false;
+  ord.subjDirty = false;
+  setStatus("ord-status", d.boxes.length ? "" : "Нет почтового ящика — добавьте его: «✉ Мои ящики» в «Письмах поставщикам».", !d.boxes.length);
+  fillSelect($("ord-mode"), Object.entries(d.modes).map(([value, label]) => ({ value, label })), d.mode);
+  fillSelect($("ord-from"), d.boxes.map((b) => ({ value: String(b.id), label: b.address })), String(d.box_id || ""));
+  $("ord-to").value = d.to;
+  // 0.55.4: «Кому» — адрес, на который уходил запрос цен; письмо продолжает ту же переписку.
+  $("ord-th-row").hidden = Boolean(ord.order) || !(d.threads || []).length;
+  fillSelect($("ord-th"), [{ value: "", label: "— новое письмо, не из переписки —" }, ...(d.threads || []).map((t) => ({ value: t.key,
+    label: `${t.name} — ${t.to}${t.answered ? "" : " (не ответил)"}` }))], d.thread_key || "");
+  $("ord-req").checked = Boolean(d.requisites);
+  $("ord-req").disabled = !d.requisites;
+  $("ord-req-text").textContent = d.requisites ? `приложить реквизиты для счёта (${d.requisites})` : "карточки реквизитов нет в материалах юр. лица — письмо уйдёт без неё";
+  $("ord-repeat").checked = false;
+  $("ord-form").hidden = false;
+  ordDocsNote();
+  renderOrderPos();
+}
+
+function ordDocsNote() {
+  const kinds = { invoice: "счёт", kp: "КП", other: "прайс, письмо или цена вручную" };
+  $("ord-docs").textContent = ord.d.docs.length ? "Цены взяты из: " + ord.d.docs.map((x) => `${x.name} (${kinds[x.kind]})`).join(", ") : "";
+}
+
+function renderOrderPos() {
+  const d = ord.d;
+  const fixed = Boolean(ord.order);
+  const head = el("tr", {}, ...(fixed ? [] : [el("th")]), ...["№", "Позиция", "Кол-во", "Цена за ед.", "НДС"].map((x) => el("th", { text: x })));
+  const rows = d.positions.map((p) => {
+    const taken = !fixed && ordOf(p.n);
+    const tr = el("tr");
+    if (!fixed) {
+      const cb = el("input", { type: "checkbox" });
+      cb.checked = p.on;
+      cb.addEventListener("change", () => { p.on = cb.checked; ordRefresh(); });
+      tr.append(el("td", {}, cb));
+    }
+    const name = el("td", {}, el("div", { text: p.name }));
+    if (p.brand) name.append(el("div", { class: "muted small", text: p.brand }));
+    if (p.offer) name.append(el("div", { class: "small", text: "Поставщик предлагает: " + p.offer }));
+    if (taken) name.append(el("div", { class: "small warn-text", text: `⚠ уже заказано: ${taken.supplier_name}` }));
+    for (const w of p.warn || []) name.append(el("div", { class: "small warn-text", text: "⚠ " + w }));
+    const qty = el("td", { class: "num" });
+    if (fixed) qty.textContent = [p.qty, p.unit].filter(Boolean).join(" ");
+    else {
+      const q = el("input", { type: "text", class: "ord-qty", inputmode: "decimal" });
+      q.value = p.qty === null || p.qty === undefined ? "" : p.qty;
+      q.addEventListener("input", () => { p.qty = q.value.trim(); ordRefresh(); });
+      qty.append(q, " " + (p.unit || ""));
+    }
+    tr.append(el("td", { class: "num", text: p.n }), name, qty,
+      el("td", { class: "num" }, el("div", { text: p.price_text || rub(p.price_rub) }), p.confirmed ? el("div", { class: "muted small", text: "✔ подтверждена" }) : null),
+      el("td", { class: "small", text: p.vat || "" }));
+    return tr;
+  });
+  replaceSafe($("ord-pos"), el("thead", {}, head), el("tbody", {}, ...rows));
+  ordRefresh();
+}
+
+function ordChosen() { return ord.d.positions.filter((p) => p.on); }
+// Строка позиции в письме — как orders.position_line на сервере.
+function ordLine(p) {
+  const name = p.name + (p.brand && !p.name.toLowerCase().includes(p.brand.toLowerCase()) ? ` (${p.brand})` : "");
+  const qty = [p.qty, p.unit].filter((x) => x !== null && x !== undefined && x !== "").join(" ");
+  return `${p.n}. ${name}` + (qty ? ` — ${qty}` : "") + (p.price_text ? `, цена ${p.price_text} за ед.` : "") +
+    (p.offer ? `\n   Берём то, что вы предложили: «${p.offer}»` : "");
+}
+function ordThread() { return ord.order ? null : (ord.d.threads || []).find((t) => t.key === $("ord-th").value) || null; }
+function ordInThread() {
+  if (ord.order) return ord.d.in_thread && $("ord-from").value === String(ord.d.box_id || "");
+  const t = ordThread();
+  return Boolean(t) && $("ord-from").value === String(t.mailbox_id);
+}
+function ordThreadNote() {
+  const d = ord.d, t = ordThread(), out = [];
+  if (ordInThread()) out.push("Уйдёт ответом в переписке с поставщиком, с прежней темой.");
+  else if (t) out.push(`Переписка идёт с ящика ${t.mailbox_address || "другого сотрудника"} — письмо уйдёт новым, с выбранного ящика.`);
+  if (t && t.key === d.thread_key && d.how === "guess") out.push("⚠ Переписка подобрана по похожему названию — проверьте, тот ли это поставщик.");
+  if (t && t.replied_from) out.push(`Запрос уходил на ${t.to}, а отвечали с ${t.replied_from}.`);
+  if (!ord.order && !t && d.how === "sender") out.push("Адрес — отправитель письма с этим документом: истории переписки на этой копии сайта нет.");
+  if (!ord.order && !t && !d.to) out.push((d.threads || []).length ? "Документ пришёл не письмом. Выберите переписку выше — адрес подставится." :
+    "Запросов цен по этому конкурсу на этой копии сайта нет. Если их отправляли с www.supplybro.ru, оформляйте заказ там.");
+  return out.join(" ");
+}
+
+function ordRefresh() {
+  const d = ord.d;
+  const L = d.letters[$("ord-mode").value];
+  const chosen = ordChosen();
+  if (!ord.dirty) {
+    $("ord-body").value = L.before + chosen.map(ordLine).join("\n") +
+      L.after.replace("{реквизиты}", $("ord-req").checked ? "Реквизиты для выставления счёта — во вложении.\n\n" : "");
+  }
+  if (!ord.subjDirty) $("ord-subject").value = L.subject;
+  $("ord-reset").hidden = !ord.dirty;
+  const sum = chosen.reduce((s, p) => s + (p.price_rub || 0) * (Number(String(p.qty || "").replace(/\s/g, "").replace(",", ".")) || 1), 0);
+  $("ord-sum").textContent = chosen.length ? `Позиций: ${chosen.length}, на сумму ≈ ${rub(sum)}` : "Отметьте позиции, которые заказываете.";
+  const inTh = ordInThread();
+  $("ord-subj-row").hidden = inTh;
+  $("ord-thread").textContent = ordThreadNote();
+  const taken = ord.order ? [] : chosen.filter((p) => ordOf(p.n));
+  $("ord-repeat-row").hidden = !taken.length;
+  $("ord-repeat-text").textContent = `заказать повторно: ${taken.map((p) => "№ " + p.n).join(", ")} — уже в другом заказе`;
+  $("ord-send").disabled = ord.sending || !chosen.length || !d.boxes.length || (taken.length > 0 && !$("ord-repeat").checked);
+}
+
+async function sendOrder() {
+  const d = ord.d;
+  const to = $("ord-to").value.trim();
+  if (!isEmail(to)) return toast("Укажите один правильный адрес поставщика", true);
+  const chosen = ordChosen();
+  // Текст правили вручную, а потом сменили позиции — письмо и заказ разошлись бы.
+  if (ord.dirty) {
+    const lost = chosen.filter((p) => !$("ord-body").value.includes(ordLine(p)));
+    if (lost.length && !confirm(`Текст письма правили вручную, и строк по позициям № ${lost.map((p) => p.n).join(", ")} в нём нет в том виде, как в таблице.\n\nОтправить как есть?`)) return;
+  }
+  if (!confirm(`Отправить письмо?\n\nКому: ${to}\nПросим: ${d.modes[$("ord-mode").value].toLowerCase()}\n${$("ord-sum").textContent}`)) return;
+  const box = $("ord-from").value;
+  const body = { mode: $("ord-mode").value, to, subject: $("ord-subject").value, body: $("ord-body").value, box_id: box,
+    with_requisites: $("ord-req").checked };
+  if (!ord.order) Object.assign(body, { supplier: d.supplier.key, thread: $("ord-th").value, repeat: $("ord-repeat").checked, positions: chosen.map((p) => ({ n: p.n, qty: p.qty, file_id: p.file_id })) });
+  ord.sending = true;
+  ordRefresh();
+  setStatus("ord-status", "Отправляю…");
+  try {
+    await api(ordPath(ord.order ? `/${ord.order.id}/ask` : ""), { folder: currentTender().folder }, jsonPost(body));
+    $("ord-dlg").close();
+    toast("Письмо отправлено поставщику");
+    if (rq.for === state.tender) loadRequests();
+  } catch (err) {
+    setStatus("ord-status", err.message, true);
+  } finally {
+    ord.sending = false;
+    ordRefresh();
+    loadOrders();
+  }
+}
+
+$("of-order").addEventListener("click", () => openOrder());
+$("ord-close").addEventListener("click", () => $("ord-dlg").close());
+$("ord-sup").addEventListener("change", () => loadOrderDraft($("ord-sup").value));
+$("ord-mode").addEventListener("change", ordRefresh);
+$("ord-from").addEventListener("change", ordRefresh);
+$("ord-th").addEventListener("change", () => {
+  const t = ordThread();
+  $("ord-to").value = t ? t.to : "";
+  if (t && ord.d.boxes.some((b) => b.id === t.mailbox_id)) $("ord-from").value = String(t.mailbox_id);
+  ordRefresh();
+});
+$("ord-req").addEventListener("change", ordRefresh);
+$("ord-repeat").addEventListener("change", ordRefresh);
+$("ord-body").addEventListener("input", () => { ord.dirty = true; $("ord-reset").hidden = false; });
+$("ord-subject").addEventListener("input", () => { ord.subjDirty = true; });
+$("ord-reset").addEventListener("click", (e) => { e.preventDefault(); ord.dirty = false; ordRefresh(); });
+$("ord-send").addEventListener("click", sendOrder);
+
+// ----- окно «Задача в ПланФиксе» -----
+async function openPfTask(o) {
+  ord.pt = null;
+  $("pt-sub").textContent = "· " + o.supplier_name;
+  $("pt-form").hidden = true;
+  setStatus("pt-status", "Готовлю задачу…");
+  if (!$("pt-dlg").open) $("pt-dlg").showModal();
+  let d;
+  try {
+    d = await api(ordPath(`/${o.id}/task`), { folder: currentTender().folder });
+  } catch (err) { return setStatus("pt-status", err.message, true); }
+  ord.pt = d;
+  setStatus("pt-status", d.planfix_error ? `Создать задачу с сайта сейчас нельзя: ${d.planfix_error}. Название и таблицу можно скопировать и поставить задачу вручную.` : "", Boolean(d.planfix_error));
+  $("pt-name").value = d.name;
+  $("pt-sum").value = String(d.sum).replace(".", ",");
+  $("pt-link").value = "";
+  replaceSafe($("pt-info"), ...[["Шаблон", "# заказ"], ["Поставщик", d.supplier + (d.inn ? `, ИНН ${d.inn}` : "")],
+    ["Счёт", d.invoice_name || "ещё не получен"], ["Что сделано", d.history.join("; ")]]
+    .map(([k, v]) => el("div", {}, el("span", { class: "muted", text: k + ": " }), v)),
+    ...d.changes.map((c) => el("div", { class: "warn-text", text: "⚠ " + c })));
+  // Таблицу собирает сервер, текст в ней экранирован; вставляем разобранной, без выполнения чего-либо.
+  replaceSafe($("pt-table"), new DOMParser().parseFromString(d.table, "text/html").querySelector("table"));
+  $("pt-project").hidden = !d.project;
+  if (d.project) { $("pt-project").href = `${PF_URL}/project/${d.project.id}`; $("pt-project").textContent = `Открыть проект «${d.project.name}» ↗`; }
+  $("pt-create-box").hidden = Boolean(d.planfix_error);
+  const sel = (id, label, options) => el("label", {}, el("span", { class: "label", text: label }), (() => {
+    const s = el("select", { "data-f": id });
+    fillSelect(s, options);
+    return s;
+  })());
+  const nodes = d.fields.map((f) => {
+    const label = f.name + (f.required ? " *" : "");
+    if (f.number) return el("label", {}, el("span", { class: "label", text: label }), el("input", { type: "text", inputmode: "numeric", "data-f": f.id }));
+    return sel(f.id, label, [{ value: "", label: "— не выбрано —" }, ...f.values.map((v) => ({ value: v, label: v }))]);
+  });
+  if (d.users.length) nodes.unshift(sel("assigner", "Постановщик", [{ value: "", label: "владелец ключа ПланФикса" }, ...d.users.map((u) => ({ value: u.id, label: u.name }))]));
+  replaceSafe($("pt-fields"), ...nodes);
+  $("pt-create").disabled = false;
+  $("pt-form").hidden = false;
+}
+
+$("pt-close").addEventListener("click", () => $("pt-dlg").close());
+$("pt-copy-name").addEventListener("click", async () => {
+  try { await navigator.clipboard.writeText($("pt-name").value); toast("Название скопировано"); } catch (_) { toast("Браузер не дал скопировать — выделите и нажмите Ctrl+C", true); }
+});
+$("pt-copy-table").addEventListener("click", async () => {
+  try {
+    const text = [...$("pt-table").querySelectorAll("tr")].map((r) => [...r.cells].map((c) => c.textContent).join("\t")).join("\n");
+    await navigator.clipboard.write([new ClipboardItem({ "text/html": new Blob([ord.pt.table], { type: "text/html" }), "text/plain": new Blob([text], { type: "text/plain" }) })]);
+    toast("Таблица скопирована — вставьте в описание задачи (Ctrl+V)");
+  } catch (_) { toast("Браузер не дал скопировать — выделите таблицу и нажмите Ctrl+C", true); }
+});
+$("pt-create").addEventListener("click", async () => {
+  const d = ord.pt;
+  const fields = {};
+  for (const x of $("pt-fields").querySelectorAll("[data-f]")) if (x.dataset.f !== "assigner") fields[x.dataset.f] = x.value.trim();
+  const who = $("pt-fields").querySelector('[data-f="assigner"]');
+  const empty = d.fields.filter((f) => f.required && !fields[f.id]).map((f) => f.name);
+  if (!confirm(`Создать в ПланФиксе задачу «${$("pt-name").value}»\nв проекте «${d.project.name}»?` +
+    (d.invoice_name ? "" : "\n\n⚠ Счёт ещё не получен.") + (empty.length ? `\n\nНе заполнено: ${empty.join(", ")}.` : ""))) return;
+  $("pt-create").disabled = true;
+  setStatus("pt-status", "Создаю задачу…");
+  try {
+    const r = await api(ordPath(`/${d.id}/planfix`), { folder: currentTender().folder }, jsonPost({ name: $("pt-name").value, amount: $("pt-sum").value, fields, assigner: who ? who.value : "" }));
+    $("pt-create-box").hidden = true;
+    const st = $("pt-status");
+    setStatus("pt-status", `Задача № ${r.id} создана. ` + (r.warnings.length ? "⚠ " + r.warnings.join("; ") + " " : ""), r.warnings.length > 0);
+    st.append(el("a", { href: `${PF_URL}/task/${r.id}`, target: "_blank", rel: "noopener", text: "Открыть ↗" }));
+  } catch (err) {
+    setStatus("pt-status", err.message, true);
+    $("pt-create").disabled = false;
+  }
+  loadOrders();
+});
+$("pt-link-save").addEventListener("click", async () => {
+  try {
+    const r = await api(ordPath(`/${ord.pt.id}/task`), { folder: currentTender().folder }, jsonPost({ task: $("pt-link").value }));
+    toast(`Задача № ${r.task} привязана к заказу`);
+    $("pt-dlg").close();
+    loadOrders();
+  } catch (err) { setStatus("pt-status", err.message, true); }
 });
 
 // «Запросить цены по выбранным»: в письмах поставщикам оставить только эти позиции и перейти к письмам.

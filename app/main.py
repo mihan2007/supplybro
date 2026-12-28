@@ -25,7 +25,7 @@ from fastapi import Body, FastAPI, File, Form, HTTPException, UploadFile
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, PlainTextResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
-from . import access, chat, contract_map, db, mail, mail_inbox, mail_templates, offers, planfix, price_summary, pricelists, supplier_brands, supplier_requests, supplier_threads, tender_list, tender_rename, supplier_base, spec_delete
+from . import access, chat, contract_map, db, mail, mail_inbox, mail_templates, offers, orders, planfix, price_summary, pricelists, supplier_brands, supplier_requests, supplier_threads, tender_list, tender_rename, supplier_base, spec_delete
 from .noco_tables import own_table_async
 from .config import Client, load_clients
 from .analysis.corpus import TEXT_STATUSES
@@ -1744,6 +1744,192 @@ async def api_offers_write(client_id: str, folder: str):
     res = _offers_call(offers.write, base, positions, by)
     res["job_id"] = db.enqueue(client.id, folder, "noco_purch")
     return res
+
+
+# ---------- заказы поставщикам (0.55.0) ----------
+
+def _order_call(fn, *args, **kw):
+    try:
+        return fn(*args, **kw)
+    except (orders.OrderError, mail.MailError, supplier_requests.RequestError, supplier_threads.ThreadError) as exc:
+        raise HTTPException(400, str(exc)) from exc
+
+
+async def _order_ctx(client_id: str, record_id: int, folder: str) -> tuple:
+    client, base, by = _offers_ctx(client_id, folder)
+    if record_id:
+        return client, base, by, await _internal_of(client, record_id)
+    # 0.55.3: конкурс открыт папкой, записи в NocoDB нет (К950) — номер из имени папки. Запись появится позже — заказы
+    # останутся при ней: они привязаны к номеру.
+    internal = norm_number(folder)
+    if not internal:
+        raise HTTPException(400, "в имени папки нет номера конкурса (К…) — заказ не к чему привязать")
+    return client, base, by, internal
+
+
+def _requisites(client: Client, entity: str) -> tuple[str, bytes, str] | None:
+    path, _ = mail_templates.requisites_file(client, _entity(client, entity) or None)
+    if not path or not path.is_file():
+        return None
+    return path.name, path.read_bytes(), mimetypes.guess_type(path.name)[0] or "application/octet-stream"
+
+
+def _order_letter(client: Client, entity: str, data: dict) -> dict:
+    """Общие поля письма заказа со страницы; реквизиты — карточка выбранного юр. лица."""
+    req = None
+    if data.get("with_requisites"):
+        req = _requisites(client, entity)
+        if not req:
+            raise HTTPException(400, "карточки реквизитов нет в материалах юр. лица — снимите «приложить реквизиты»")
+    try:
+        box_id = int(data.get("box_id") or 0)
+    except (TypeError, ValueError):
+        box_id = 0
+    if not box_id:
+        raise HTTPException(400, "выберите почтовый ящик, с которого отправлять")
+    return {"mode": str(data.get("mode") or ""), "to": str(data.get("to") or ""), "box_id": box_id, "requisites": req,
+            "subject": str(data.get("subject") or ""), "body": str(data.get("body") or ""),
+            "owner": mail.owner_key(), "user": access.current_user()}
+
+
+@app.get("/api/clients/{client_id}/tenders/{record_id}/orders")
+async def api_orders(client_id: str, record_id: int, folder: str):
+    """Заказы конкурса со статусами; заодно отмечает пришедшие ответы поставщиков."""
+    client, base, _, internal = await _order_ctx(client_id, record_id, folder)
+    user = access.current_user()
+    return {"orders": await asyncio.to_thread(orders.listing, client, client.id, internal, base),
+            "can": access.can(user, "offers") if access.LOGIN_REQUIRED else True,
+            "mail_poll": mail_inbox.POLL_MINUTES > 0, "planfix": planfix.enabled(client.id)}
+
+
+@app.get("/api/clients/{client_id}/tenders/{record_id}/orders/draft")
+async def api_order_draft(client_id: str, record_id: int, folder: str, supplier: str = "", order: int = 0, file: str = "",
+                          mode: str = "", entity: str = ""):
+    """Черновик письма: по поставщику из «Предложений» (supplier) или повторная просьба по заказу (order, mode)."""
+    client, base, _, internal = await _order_ctx(client_id, record_id, folder)
+    if access.LOGIN_REQUIRED and not access.can(access.current_user(), "offers"):
+        raise HTTPException(403, "оформлять заказы может закупщик или администратор")
+    owner, user = mail.owner_key(), access.current_user()
+
+    def run():
+        if order:
+            return orders.again_draft(client_id=client.id, internal=internal, order_id=order, mode=mode, owner=owner, user=user)
+        positions, _ = pricelists.tender_positions(client.id, folder, base)
+        return orders.draft(client_id=client.id, base_id=client.nocodb.base_id, internal=internal, folder=base,
+                            table=offers.build(base, positions), key=supplier, owner=owner, user=user, file=file)
+    d = await asyncio.to_thread(_order_call, run)
+    req = await asyncio.to_thread(_requisites, client, entity)
+    return {**d, "requisites": req[0] if req else ""}
+
+
+@app.post("/api/clients/{client_id}/tenders/{record_id}/orders")
+async def api_order_create(client_id: str, record_id: int, folder: str, entity: str = "", data: dict = Body(...)):
+    """«Оформить заказ»: письмо поставщику и запись заказа. Цены — из таблицы сайта, со страницы — № и количество."""
+    client, base, by, internal = await _order_ctx(client_id, record_id, folder)
+    letter = _order_letter(client, entity, data)
+    wanted = [p for p in data.get("positions") or [] if isinstance(p, dict)]
+
+    def run():
+        positions, _ = pricelists.tender_positions(client.id, folder, base)
+        return orders.create(client, base_id=client.nocodb.base_id, record_id=record_id or None, internal=internal,
+                             folder_name=folder, folder=base, table=offers.build(base, positions),
+                             key=str(data.get("supplier") or ""), wanted=wanted, by=by, repeat=bool(data.get("repeat")),
+                             thread_key=None if data.get("thread") is None else str(data["thread"]),
+                             **letter)
+    return {"id": await asyncio.to_thread(_order_call, run)}
+
+
+@app.post("/api/clients/{client_id}/tenders/{record_id}/orders/{order_id}/ask")
+async def api_order_ask(client_id: str, record_id: int, order_id: int, folder: str, entity: str = "",
+                        data: dict = Body(...)):
+    client, _, by, internal = await _order_ctx(client_id, record_id, folder)
+    letter = _order_letter(client, entity, data)
+    await asyncio.to_thread(lambda: _order_call(orders.again, client, internal=internal, order_id=order_id, by=by, **letter))
+    return {"ok": True}
+
+
+@app.post("/api/clients/{client_id}/tenders/{record_id}/orders/{order_id}/invoice")
+async def api_order_invoice(client_id: str, record_id: int, order_id: int, folder: str, data: dict = Body(...)):
+    client, _, by, internal = await _order_ctx(client_id, record_id, folder)
+    _order_call(orders.set_invoice, client.id, internal, order_id, str(data.get("path") or ""), by)
+    return {"ok": True}
+
+
+@app.post("/api/clients/{client_id}/tenders/{record_id}/orders/{order_id}/cancel")
+async def api_order_cancel(client_id: str, record_id: int, order_id: int, folder: str):
+    client, _, by, internal = await _order_ctx(client_id, record_id, folder)
+    _order_call(orders.cancel, client.id, internal, order_id, by)
+    return {"ok": True}
+
+
+def _planfix_on(client: Client) -> None:
+    if not planfix.enabled(client.id):
+        raise HTTPException(400, "для этого клиента ПланФикс не подключён")
+
+
+@app.get("/api/clients/{client_id}/tenders/{record_id}/orders/{order_id}/task")
+async def api_order_task(client_id: str, record_id: int, order_id: int, folder: str):
+    """Заготовка задачи «# заказ»: название, таблица товара, поля. Ссылка на проект и сотрудники — если есть ключ."""
+    client, base, _, internal = await _order_ctx(client_id, record_id, folder)
+    _planfix_on(client)
+    d = _order_call(orders.task_draft, client.id, internal, order_id, base)
+    d.update(internal=internal, project=None, users=[], planfix_error="")
+    try:
+        found = await planfix.load(internal)
+        if found:
+            d["project"] = {"id": found["project"]["id"], "name": found["project"].get("name") or internal}
+            d["users"] = await planfix.users()
+        else:
+            d["planfix_error"] = f"в ПланФиксе нет проекта {internal}"
+    except planfix.PlanfixError as exc:
+        d["planfix_error"] = str(exc)
+    return d
+
+
+@app.post("/api/clients/{client_id}/tenders/{record_id}/orders/{order_id}/task")
+async def api_order_task_link(client_id: str, record_id: int, order_id: int, folder: str, data: dict = Body(...)):
+    """Задачу поставили вручную — запомнить номер."""
+    client, _, by, internal = await _order_ctx(client_id, record_id, folder)
+    _planfix_on(client)
+    return {"task": _order_call(orders.link_task, client.id, internal, order_id, str(data.get("task") or ""), by)}
+
+
+@app.post("/api/clients/{client_id}/tenders/{record_id}/orders/{order_id}/planfix")
+async def api_order_planfix(client_id: str, record_id: int, order_id: int, folder: str, data: dict = Body(...)):
+    """«Создать задачу в ПланФиксе» — только по кнопке закупщика."""
+    client, base, by, internal = await _order_ctx(client_id, record_id, folder)
+    _planfix_on(client)
+    name = " ".join(str(data.get("name") or "").split())[:250]
+    assigner = str(data.get("assigner") or "")
+    if not name:
+        raise HTTPException(400, "укажите название задачи")
+    if assigner and not re.fullmatch(r"user:\d{1,9}", assigner):
+        raise HTTPException(400, "постановщик не найден")
+    values = data.get("fields") if isinstance(data.get("fields"), dict) else {}
+    try:
+        fields = planfix.order_fields(values)
+    except planfix.PlanfixError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    d = _order_call(orders.task_draft, client.id, internal, order_id, base)
+    amount = pricelists.parse_price(data.get("amount")) if data.get("amount") not in (None, "") else d["sum"]
+    if not amount or amount <= 0:
+        raise HTTPException(400, "стоимость заказа — положительное число")
+    invoice = None
+    if d["invoice_file"] and data.get("with_invoice", True):
+        path = inside(base, d["invoice_file"])
+        if path.is_file():
+            invoice = (path.name, path.read_bytes())
+    o = _order_call(orders.planfix_begin, client.id, internal, order_id)
+    made = None
+    try:
+        made = await planfix.create_order(internal, name=name, table=d["table"], amount=round(float(amount), 2), inn=d["inn"],
+                                          fields=fields, assigner=assigner, invoice=invoice,
+                                          idem=f"supplybro-order-{client.id}-{order_id}-{int(o['created_at'])}")
+    except planfix.PlanfixError as exc:
+        raise HTTPException(400, f"Задача не создана: {exc}") from exc
+    finally:
+        orders.planfix_end(order_id, made["id"] if made else None, by)
+    return made
 
 
 @app.post("/api/clients/{client_id}/pricelists/write")

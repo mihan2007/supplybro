@@ -275,6 +275,7 @@
         <div class="section-tools need-offers" id="of-tools" hidden>
           <button class="btn ghost small" id="of-best" type="button" title="По каждой позиции отметить самую низкую цену без замечаний">Отметить лучшие</button>
           <button class="btn primary small" id="of-write" type="button">Записать отмеченные в NocoDB</button>
+          <button class="btn primary small" id="of-order" type="button" title="Письмо поставщику: выставить счёт или обновить уже выставленный">🛒 Оформить заказ</button>
         </div>
       </div>
       <div class="status" id="of-status"></div>
@@ -297,6 +298,12 @@
         <button class="btn ghost small" id="of-cf-clear" type="button" hidden>Сбросить фильтры</button>
       </div>
       <div class="table-wrap of-wrap" id="of-wrap"></div>
+      <!-- Заказы поставщикам (0.55.0): что запрошено, что ответили, задача в ПланФиксе -->
+      <div class="ord-box" id="ord-box" hidden>
+        <h3 class="rq-jh">Заказы поставщикам <span class="muted" id="ord-info"></span></h3>
+        <div class="muted small" id="ord-note" hidden></div>
+        <div class="table-wrap"><table class="ord-table" id="ord-table"></table></div>
+      </div>
       <!-- Загрузка КП, прайсов, счетов и скриншотов (0.43.0): перетащить, Ctrl+V или выбрать файлы — то же, что 📎 в чате -->
       <div class="of-drop need-purchase" id="of-drop" tabindex="0" role="button"
            title="КП, прайс, счёт (Excel, Word, PDF), фото или скриншот: сайт найдёт позиции конкурса и цены">
@@ -586,6 +593,57 @@
     <div class="ofd-add" id="op-add">
       <textarea id="op-text" rows="2" placeholder="Комментарий к позиции: что уточнить, договорённости, сроки…"></textarea>
       <button class="btn small" id="op-save-comment" type="button">Добавить комментарий</button>
+    </div>
+  </dialog>
+
+  <!-- Оформить заказ (0.55.0): письмо поставщику -->
+  <dialog class="dlg ord-dlg" id="ord-dlg">
+    <div class="section-head">
+      <h2 id="ord-title">Оформить заказ</h2>
+      <button class="btn ghost small" id="ord-close" type="button">Закрыть</button>
+    </div>
+    <label class="ord-row" id="ord-sup-row"><span class="label">Поставщик</span><select id="ord-sup"></select></label>
+    <div class="status" id="ord-status"></div>
+    <div id="ord-form" hidden>
+      <div class="table-wrap ord-pos-wrap"><table class="ord-table" id="ord-pos"></table></div>
+      <div class="ord-sum" id="ord-sum"></div>
+      <label class="ord-row"><span class="label">О чём просим</span><select id="ord-mode"></select></label>
+      <div class="muted small" id="ord-docs"></div>
+      <label class="ord-row" id="ord-th-row"><span class="label">Переписка</span><select id="ord-th"></select></label>
+      <label class="ord-row"><span class="label">С ящика</span><select id="ord-from"></select></label>
+      <label class="ord-row"><span class="label">Кому</span><input id="ord-to" type="text" placeholder="почта поставщика"></label>
+      <label class="ord-row" id="ord-subj-row"><span class="label">Тема</span><input id="ord-subject" type="text"></label>
+      <div class="muted small" id="ord-thread"></div>
+      <textarea id="ord-body" rows="14"></textarea>
+      <label class="small" id="ord-req-row"><input type="checkbox" id="ord-req"> <span id="ord-req-text"></span></label>
+      <label class="small warn-text" id="ord-repeat-row" hidden><input type="checkbox" id="ord-repeat"> <span id="ord-repeat-text"></span></label>
+      <div class="mf-actions">
+        <button class="btn primary" id="ord-send" type="button">Отправить поставщику</button>
+        <a href="#" class="small" id="ord-reset" hidden>вернуть текст по шаблону</a>
+      </div>
+    </div>
+  </dialog>
+
+  <!-- Задача-заказ для ПланФикса (0.55.0) -->
+  <dialog class="dlg ord-dlg" id="pt-dlg">
+    <div class="section-head">
+      <h2>Задача в ПланФиксе <span class="muted" id="pt-sub"></span></h2>
+      <button class="btn ghost small" id="pt-close" type="button">Закрыть</button>
+    </div>
+    <div class="status" id="pt-status"></div>
+    <div id="pt-form" hidden>
+      <label class="ord-row"><span class="label">Название</span><input id="pt-name" type="text"><button class="btn ghost small" id="pt-copy-name" type="button">Скопировать</button></label>
+      <label class="ord-row"><span class="label">Стоимость, ₽</span><input id="pt-sum" type="text" inputmode="decimal"><span class="muted small">сверьте со счётом: доставка сюда не входит</span></label>
+      <div class="pt-info small" id="pt-info"></div>
+      <div class="table-wrap pt-table" id="pt-table"></div>
+      <div class="mf-actions"><button class="btn ghost small" id="pt-copy-table" type="button" title="Вставить в описание задачи под «Товар»">Скопировать таблицу</button>
+        <a class="small" id="pt-project" target="_blank" rel="noopener" hidden>Открыть проект в ПланФиксе ↗</a></div>
+      <div id="pt-create-box">
+        <div class="pt-fields" id="pt-fields"></div>
+        <div class="muted small">Поля со * в шаблоне обязательные: пустые нужно будет заполнить в самой задаче. Контрагента тоже выберите там.</div>
+        <div class="mf-actions"><button class="btn primary" id="pt-create" type="button">Создать задачу в ПланФиксе</button></div>
+      </div>
+      <div class="ord-row"><span class="label">Уже создали сами?</span><input id="pt-link" type="text" placeholder="ссылка на задачу или её номер"><button class="btn ghost small" id="pt-link-save" type="button">Запомнить</button></div>
     </div>
   </dialog>
 

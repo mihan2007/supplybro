@@ -1018,3 +1018,33 @@ button.cm-box:hover { border-color: var(--accent); }
 .cm-card dt { color: var(--muted); } .cm-card dd { margin: 0; }
 .cm-card .acts { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
 @media (max-width: 700px) { .cm-chart { --cm-name: 190px; min-width: 620px; } .cm-card { margin-left: 0; } }
+
+/* Заказы поставщикам (0.55.0) */
+.ord-box { margin-top: 16px; }
+.ord-table { width: 100%; border-collapse: collapse; }
+.ord-table th, .ord-table td { padding: 6px 8px; text-align: left; vertical-align: top; border-bottom: 1px solid var(--line); }
+.ord-table .num { text-align: right; white-space: nowrap; }
+.ord-off { opacity: .55; }
+.ord-log { min-width: 260px; }
+.ord-acts > * { margin: 0 4px 4px 0; }
+.ord-file { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
+.ord-cell { min-width: 150px; }
+.ord-cell .badge, .ord-table .badge { white-space: normal; }
+.ord-link { border: 0; background: none; padding: 0; cursor: pointer; text-align: left; font: inherit; }
+.ord-dlg { width: min(980px, 96vw); }
+.ord-row { display: flex; gap: 10px; align-items: center; margin: 8px 0; }
+.ord-row .label { flex: 0 0 130px; }
+.ord-row input[type="text"], .ord-row select { flex: 1; min-width: 0; }
+.ord-pos-wrap { max-height: 34vh; overflow: auto; }
+.ord-table input.ord-qty { width: 80px; min-width: 0; text-align: right; padding: 4px 8px; }
+.ord-table input[type="checkbox"] { width: 16px; height: 16px; }
+#ord-pos th:first-child, #ord-pos td:first-child { width: 30px; }
+.ord-sum { font-weight: 600; margin: 8px 0; }
+#ord-body { width: 100%; box-sizing: border-box; margin: 8px 0; padding: 10px; font: inherit; color: inherit;
+  background: var(--panel); border: 1px solid var(--line); border-radius: 8px; }
+.pt-info { display: grid; gap: 3px; margin: 8px 0; }
+.pt-table table { border-collapse: collapse; width: 100%; font-size: 13px; }
+.pt-table th, .pt-table td { border: 1px solid var(--line); padding: 4px 6px; text-align: left; }
+.pt-fields { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 10px; margin: 10px 0; }
+.pt-fields label { display: grid; gap: 3px; }
+@media (max-width: 600px) { .ord-row { flex-wrap: wrap; } .ord-row .label { flex-basis: 100%; } }
