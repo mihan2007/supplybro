@@ -1,0 +1,21 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>SupplyBro — счета</title>
+  <link rel="stylesheet" href="/static/app.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">SupplyBro <span class="ver">счета</span></div>
+    <div class="topbar-tools">
+      <label class="inline" id="inv-client-box" hidden>Клиент <select id="inv-client"></select></label>
+      <a class="btn ghost" href="/" id="inv-back">← К конкурсам</a>
+    </div>
+  </header>
+  <main class="inv-main"><section class="panel" id="inv-root"></section></main>
+  <script src="/static/invoices.js"></script>
+  <script>SBInvoices.page();</script>
+</body>
+</html>

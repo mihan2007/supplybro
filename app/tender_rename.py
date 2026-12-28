@@ -74,6 +74,7 @@ DB_TABLES = [
     ("mail_inbox", "folder", "internal"),
     ("mail_thread_state", None, "internal"),
     ("supplier_orders", "folder", "internal"),
+    ("invoices", "folder", "internal"),
 ]
 
 

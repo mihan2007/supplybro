@@ -532,6 +532,22 @@ function showTender(t) {
   specModeInit(t);
   $("requests").hidden = !(t && t.source === "nocodb") || blockOff("prices");
   $("reports").hidden = !(t && t.source === "nocodb") || blockOff("card");
+  $("invoices").hidden = !(t && t.internal) || blockOff("prices") || document.body.classList.contains("no-offers");
+}
+
+// Вкладка «Счета» (0.56.0, invoices.js): загружается при первом открытии у этого конкурса.
+const invTab = { for: "", view: null };
+function invReset() {
+  if (invTab.view) invTab.view.destroy();
+  invTab.view = null;
+  invTab.for = "";
+}
+function ensureInvoices() {
+  const t = currentTender();
+  if (!t || !t.internal || currentTab() !== "invoices" || invTab.for === state.tender) return;
+  invReset();
+  invTab.for = state.tender;
+  invTab.view = SBInvoices.mount($("invoices"), { client: state.client, internal: t.internal });
 }
 
 async function loadTender() {
@@ -551,6 +567,7 @@ async function loadTender() {
   anLastJob = null;
   prLastJob = null;
   ordReset();
+  invReset();
   rq.d = null;                            // письма другого конкурса — не показывать, загрузить заново при открытии
   rq.for = "";
   rq.att = [];                            // документы ко всем письмам — у каждого конкурса свои (0.46.0)
@@ -7048,7 +7065,7 @@ $("cm-form").addEventListener("submit", async (e) => {
 // 0.38.0: вид «по позициям» и «☰ одной страницей» убраны (пользователь 26.11.2026: «работают некорректно, раздувают код»). Выбор запоминается в браузере (sb.tab); без выбора — по роли: кто не загружает
 // документы, но вносит цены (закупщик), — «Закупка», остальные — «Конкурс». Вкладка без видимых разделов скрыта.
 const TAB_KEY = "sb.tab";
-const TABS = ["tender", "spec", "purchase", "web", "bid", "reports", "chat"];
+const TABS = ["tender", "spec", "purchase", "web", "bid", "invoices", "reports", "chat"];
 // Раздел может быть в нескольких вкладках (data-group="tender purchase": спецификация — и в «Конкурсе», и в «Закупке»,
 // 0.30.1 — закупщику позиции нужны под рукой).
 function tabSections(tab) { return [...document.querySelectorAll(`main > section[data-group~="${tab}"]`)]; }
@@ -7075,6 +7092,7 @@ function setTab(tab, remember = true) {
   if (remember) storageSet(TAB_KEY, tab);
   ensureRequests();
   ensureReport();
+  ensureInvoices();
 }
 // Перейти к разделу: сначала его вкладка (если не «одной страницей»), потом прокрутка к нему.
 function goTo(id) {
@@ -7172,6 +7190,7 @@ async function loadMe() {
   $("me-admin").hidden = !d.access.admin_panel;
   $("me-mail").hidden = !allowed.has("purchase");
   $("me-suppliers").hidden = !allowed.has("purchase");
+  $("me-invoices").hidden = !allowed.has("offers");
   $("me-box").hidden = false;
 }
 $("me-logout").addEventListener("click", async () => {

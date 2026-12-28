@@ -753,7 +753,8 @@ def _analyze_file(entry: dict, folder: Path, positions: list[dict], fx: dict, us
         notes.append(f"модель указала поставщиком нашу организацию ({supplier or supplier_inn}) — "
                      + (f"поставщик взят из документа: {name}" if name else "поставщик не определён, проверьте"))
         supplier, supplier_inn = name, inn
-    return {"supplier": supplier, "supplier_inn": supplier_inn,
+    from .invoices import invoice_head              # 0.56.0: счёт ли это — для базы счетов ({} — нет)
+    return {"supplier": supplier, "supplier_inn": supplier_inn, "invoice": invoice_head(entry["name"], lines) or {},
             **_doc_vat(ans, lines, entry, folder), "currency": doc_cur, "doc_date": str(ans.get("doc_date") or "")[:40],
             "lines": len(lines), "lines_sent": len(idx), "notes": notes, "matches": matches,
             "positions_total": len(positions)}

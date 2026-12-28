@@ -45,6 +45,7 @@
 | Прайсы, предложения, поставщики | `app/pricelists.py`, `offers.py`, `supplier_brands.py`, `supplier_base.py` | `docs/purchase.md` |
 | Почта поставщикам | `app/mail.py`, `mail_inbox.py`, `mail_templates.py`, `supplier_requests.py`, `supplier_threads.py` | `docs/mail.md` |
 | Заказы поставщикам, задача-заказ в ПланФиксе | `app/orders.py`, `app/planfix.py` (`create_order`) | `docs/orders.md` |
+| База счетов | `app/invoices.py`, `app/planfix.py` (`order_tasks`), `static/invoices.*` | `docs/invoices.md` |
 | Подготовка заявки | `app/bid/` | `docs/bid.md` |
 | Отчёты: карта исполнения контракта | `app/contract_map.py`, `app/planfix.py` | `docs/reports.md` |
 | Обработчик задач, база сайта | `app/worker.py`, `db.py`, `jobctl.py` | `docs/jobs.md` |

@@ -115,6 +115,8 @@ RULES = [
     (re.compile(r"^/tenders/\d+/orders/\d+/ask$"), "offers", "попросил поставщика обновить / выставить счёт"),
     (re.compile(r"^/tenders/\d+/orders/\d+/(invoice|cancel)$"), "offers", "изменил заказ поставщику"),
     (re.compile(r"^/tenders/\d+/orders/\d+/(planfix|task)$"), "offers", "поставил задачу-заказ в ПланФиксе"),
+    # База счетов (0.56.0): читают и правят те же, кто выбирает поставщиков (закупщик, администраторы).
+    (re.compile(r"^/invoices/(save|delete)$"), "offers", "изменил базу счетов"),
     # База поставщиков (0.34.0): добавить / изменить / «Не работаем» — purchase, удалить насовсем — offers.
     (re.compile(r"^/suppliers$"), "purchase", "добавил поставщика в базу"),
     (re.compile(r"^/suppliers/\d+$"), "purchase", "изменил поставщика в базе"),
@@ -136,6 +138,7 @@ BLOCK_PATHS = [
     (re.compile(r"^/tenders/[^/]+/spec$"), "spec"),
     (re.compile(r"^/tenders/[^/]+/requests(/|$)"), "prices"),
     (re.compile(r"^/tenders/[^/]+/orders(/|$)"), "prices"),
+    (re.compile(r"^/invoices(/|$)"), "prices"),
     (re.compile(r"^/requests(/|$)"), "prices"),
     (re.compile(r"^/mail-templates(/|$)"), "prices"),
     (re.compile(r"^/chat(/|$)"), "chat"),

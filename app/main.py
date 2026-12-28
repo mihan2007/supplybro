@@ -20,12 +20,13 @@ import time
 from dataclasses import replace
 from datetime import datetime
 from pathlib import Path
+from urllib.parse import quote
 
 from fastapi import Body, FastAPI, File, Form, HTTPException, UploadFile
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, PlainTextResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
-from . import access, chat, contract_map, db, mail, mail_inbox, mail_templates, offers, orders, planfix, price_summary, pricelists, supplier_brands, supplier_requests, supplier_threads, tender_list, tender_rename, supplier_base, spec_delete
+from . import access, chat, contract_map, db, invoices, mail, mail_inbox, mail_templates, offers, orders, planfix, price_summary, pricelists, supplier_brands, supplier_requests, supplier_threads, tender_list, tender_rename, supplier_base, spec_delete
 from .noco_tables import own_table_async
 from .config import Client, load_clients
 from .analysis.corpus import TEXT_STATUSES
@@ -237,6 +238,12 @@ if USER_PAGE:
         html = html.replace("<body>", '<body class="user-mode" data-mode="user">', 1)
         html = html.replace("<title>SupplyBro — конкурсы</title>", "<title>SupplyBro — конкурсы (сотрудник)</title>", 1)
         return HTMLResponse(html, headers={"Cache-Control": "no-cache"})
+
+
+@app.get("/invoices")
+def invoices_page():
+    """База счетов по всем конкурсам (0.56.0). Данные — /api/clients/…/invoices, там же проверка прав."""
+    return FileResponse(ROOT / "static" / "invoices.html", headers={"Cache-Control": "no-cache"})
 
 
 @app.get("/health")
@@ -1930,6 +1937,74 @@ async def api_order_planfix(client_id: str, record_id: int, order_id: int, folde
     finally:
         orders.planfix_end(order_id, made["id"] if made else None, by)
     return made
+
+
+# ---------- база счетов (0.56.0) ----------
+
+_inv_lock = asyncio.Lock()
+
+
+def _inv_client(client_id: str) -> Client:
+    client = get_client(client_id)
+    if access.LOGIN_REQUIRED and not access.can(access.current_user(), "offers"):
+        raise HTTPException(403, "счета видят закупщик и администраторы: в них суммы закупки")
+    return client
+
+
+def _inv_folders(client: Client) -> dict[str, str]:
+    return {f["number"]: f["name"] for f in list_folders(client) if f["number"]}
+
+
+async def _inv_sync(client: Client, fresh: bool) -> None:
+    """Обновить базу: документы сайта — при каждом открытии, ПланФикс — не чаще раза в 10 минут. ПланФикс не ответил —
+    показываем, что есть, и говорим об этом."""
+    async with _inv_lock:                          # две вкладки сразу не загружают одно и то же дважды
+        folders = await asyncio.to_thread(_inv_folders, client)
+        if planfix.enabled(client.id) and (fresh or invoices.due(client.id)):
+            try:
+                tasks = await planfix.order_tasks(invoices.DAYS, invoices.ACTIVE_STAGES)
+                await asyncio.to_thread(invoices.merge_planfix, client.id, tasks, folders)
+                invoices.set_state(client.id, "")
+            except planfix.PlanfixError as exc:
+                invoices.set_state(client.id, str(exc))
+        await asyncio.to_thread(lambda: invoices.merge_site(client.id, invoices.site_docs(client)))
+
+
+@app.get("/api/clients/{client_id}/invoices")
+async def api_invoices(client_id: str, internal: str = "", fresh: bool = False):
+    client = _inv_client(client_id)
+    await _inv_sync(client, fresh)
+    d = await asyncio.to_thread(invoices.listing, client.id, norm_number(internal) or internal)
+    return {**d, "planfix": planfix.enabled(client.id), "days": invoices.DAYS, "manual_statuses": invoices.MANUAL_STATUSES}
+
+
+@app.get("/api/clients/{client_id}/invoices/export")
+def api_invoices_export(client_id: str, internal: str = ""):
+    client = _inv_client(client_id)
+    rows = invoices.listing(client.id, norm_number(internal) or internal)["rows"]
+    name = f"Счета {internal}.xlsx" if internal else "Счета.xlsx"
+    return StreamingResponse(iter([invoices.xlsx(rows)]),
+                             media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                             headers={"Content-Disposition": f"attachment; filename*=UTF-8''{quote(name)}"})
+
+
+@app.post("/api/clients/{client_id}/invoices/save")
+def api_invoices_save(client_id: str, data: dict = Body(...)):
+    client = _inv_client(client_id)
+    try:
+        return {"id": invoices.save(client.id, data, (access.current_user() or {}).get("login", ""), _inv_folders(client))}
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+
+
+@app.post("/api/clients/{client_id}/invoices/delete")
+def api_invoices_delete(client_id: str, data: dict = Body(...)):
+    client = _inv_client(client_id)
+    try:
+        invoices.delete(client.id, data.get("id") or 0)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    return {"ok": True}
 
 
 @app.post("/api/clients/{client_id}/pricelists/write")

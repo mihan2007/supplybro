@@ -20,6 +20,7 @@
         <span class="me-name" id="me-name"></span>
         <button class="btn ghost" id="me-mail" type="button" hidden title="Ящики, с которых отправляются запросы поставщикам">✉ Почтовые ящики</button>
         <button class="btn ghost" id="me-suppliers" type="button" hidden title="База поставщиков клиента: просмотр, добавление, «Не работаем», удаление">🏢 Поставщики</button>
+        <a class="btn ghost" id="me-invoices" href="/invoices" target="_blank" hidden title="База счетов по всем конкурсам: оплата, статус, готовность">🧾 Счета</a>
         <a class="btn ghost" id="me-admin" href="/admin" hidden>Админ-панель</a>
         <button class="btn ghost" id="me-logout" type="button">Выйти</button>
       </div>
@@ -136,6 +137,7 @@
         <a class="jump" href="#" data-tab="purchase" title="Предложения поставщиков, загрузка КП и скриншотов, письма поставщикам">Расчёт <span class="jump-badge" id="mail-badge" hidden></span></a>
         <a class="jump" href="#" data-tab="web" title="Поиск цен в интернете: Россия и зарубеж, со ссылками">Интернет</a>
         <a class="jump" href="#" data-tab="bid">Заявка</a>
+        <a class="jump" href="#" data-tab="invoices" title="Счета конкурса: оплата, статус, что уже на складе">Счета</a>
         <a class="jump" href="#" data-tab="reports" title="Карта исполнения контракта: сроки, заказы, отгрузка и риск пеней по данным ПланФикса">Отчёты</a>
         <a class="jump" href="#" data-tab="chat">Чат</a>
       </nav>
@@ -473,6 +475,9 @@
         <div class="usage" id="bid-usage"></div>
       </div>
     </section>
+
+    <!-- Счета конкурса (0.56.0): та же база, что на странице /invoices -->
+    <section class="panel" id="invoices" data-group="invoices" hidden></section>
 
     <!-- Отчёты (0.53.0): карта исполнения контракта — задачи проекта ПланФикса на одной шкале, риск пеней -->
     <section class="panel" id="reports" data-group="reports" hidden>
@@ -894,6 +899,7 @@
     </form>
   </dialog>
 
+  <script src="/static/invoices.js"></script>
   <script src="/static/app.js"></script>
 </body>
 </html>

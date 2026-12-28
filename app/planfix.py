@@ -20,6 +20,7 @@ from __future__ import annotations
 import os
 import re
 import time
+from datetime import datetime
 from pathlib import Path
 
 import httpx
@@ -115,6 +116,57 @@ async def users() -> list[dict]:
         if uid and name:
             out.append({"id": uid if ":" in uid else f"user:{uid}", "name": name})
     return sorted(out, key=lambda x: x["name"])
+
+
+_projects: dict[int, str] = {}                     # {номер проекта: название} — названия меняются редко
+
+
+async def order_tasks(days: int, active: list[int]) -> list[dict]:
+    """Задачи-заказы для базы счетов (0.56.0): созданные за days дней и все незавершённые. Только чтение."""
+    def num(v):
+        try:
+            return round(float(str(v).replace("\u00a0", "").replace(" ", "").replace(",", ".")), 2) or None
+        except (TypeError, ValueError):
+            return None
+    fields = "id,name,status,project,counterparty,dateTime,27498,27412,27748"
+    raw: dict[int, dict] = {}
+    async with _http() as http:
+        for flt in ({"type": 12, "operator": "equal", "value": {"dateType": "last", "dateValue": days}},
+                    {"type": 10, "operator": "equal", "value": active}):
+            got = 0
+            while True:
+                page = (await _post(http, "/task/list", {
+                    "offset": got, "pageSize": 100, "fields": fields, "resultOrder": [{"field": "id", "direction": "desc"}],
+                    "filters": [{"type": 51, "operator": "equal", "value": ORDER_TEMPLATE}, flt]})).get("tasks") or []
+                got += len(page)
+                raw.update({t["id"]: t for t in page})
+                if len(page) < 100:
+                    break
+                if got >= 5000:
+                    raise PlanfixError("заказов больше 5000 — список был бы неполным")
+        if any((t.get("project") or {}).get("id") and t["project"]["id"] not in _projects for t in raw.values()):
+            got = 0
+            while True:
+                page = (await _post(http, "/project/list", {"offset": got, "pageSize": 100, "fields": "id,name"})
+                        ).get("projects") or []
+                got += len(page)
+                _projects.update({p["id"]: str(p.get("name") or "") for p in page})
+                if len(page) < 100 or got >= 10000:
+                    break
+    out = []
+    for t in raw.values():
+        f = {x["field"]["id"]: x.get("value") for x in t.get("customFieldData") or []}
+        pid = (t.get("project") or {}).get("id")
+        at = (t.get("dateTime") or {}).get("dateTimeUtcSeconds") or ""
+        try:
+            at = datetime.strptime(at, "%Y-%m-%dT%H:%M:%S%z").timestamp()
+        except ValueError:
+            at = time.time()
+        out.append({"id": t["id"], "name": str(t.get("name") or ""), "at": at, "supplier": (t.get("counterparty") or {}).get("name") or "",
+                    "project": _projects.get(pid) or (f"проект {pid}" if pid else "без конкурса"),
+                    "status_id": (t.get("status") or {}).get("id"), "status": (t.get("status") or {}).get("name") or "",
+                    "number": str(f.get(27498) or ""), "amount": num(f.get(27412)), "paid": num(f.get(27748))})
+    return out
 
 
 async def create_order(internal: str, *, name: str, table: str, amount: float, inn: str, fields: list[dict],
