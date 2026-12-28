@@ -192,13 +192,55 @@ def set_state(client_id: str, error: str) -> None:
                     "invoices_state.synced_at END", (client_id, time.time() if not error else None, error[:400]))
 
 
-def _same(row: dict, internal: str, number: str, supplier: str, amount) -> bool:
-    """Тот же счёт: конкурс и номер совпали, и (номер длинный, или та же сумма, или похож поставщик)."""
-    k = num_key(number)
-    if not k or row["internal"] != internal or num_key(row["number"]) != k:
+def _same(row: dict, internal: str, number: str, supplier: str, amount, inv_date: str = "") -> bool:
+    """Тот же счёт: конкурс и номер совпали, и (номер длинный, или та же сумма, или похож поставщик). Поставщик тот же —
+    хватает номера без буквенной приставки («НФ-2274» и «2274»), а если у одного из счетов номера нет — той же даты
+    (0.56.1; строка ПланФикса и файл: два файла без номера за один день — это могут быть разные счета)."""
+    if row["internal"] != internal:
         return False
-    return (len(k) >= 5 or bool(amount and row["amount"] and abs(amount - row["amount"]) < 1)
-            or bool(orders._words(row["supplier"]) & orders._words(supplier)))
+    a, b = num_key(row["number"]), num_key(number)
+    who = bool(orders._words(row["supplier"]) & orders._words(supplier))
+    if a and b:
+        if a == b:
+            return len(b) >= 5 or who or bool(amount and row["amount"] and abs(amount - row["amount"]) < 1)
+        long, short = (a, b) if len(a) > len(b) else (b, a)
+        return who and len(short) >= 3 and long.endswith(short) and long[:-len(short)].isalpha()
+    return who and bool(inv_date) and row["inv_date"] == inv_date
+
+
+def _copy_key(rel: str) -> str:
+    """Имя файла без « (2)» — тот же файл, присланный ещё раз."""
+    return re.sub(r"\s*\(\d+\)$", "", Path(rel or "").stem).strip().lower()
+
+
+def _copy(row: dict, d: dict) -> bool:
+    """Тот же файл прислали повторно: конкурс, поставщик, дата, позиции и имя файла совпали."""
+    return bool(row["file"]) and row["internal"] == d["internal"] and row["inv_date"] == d["inv_date"] and (
+        row["positions"] == d["positions"] and _copy_key(row["file"]) == _copy_key(d["file"])
+        and pricelists._supplier_key(row["supplier"]) == pricelists._supplier_key(d["supplier"]))
+
+
+def tidy(client_id: str) -> None:
+    """Свести строки, появившиеся до 0.56.1 или до задачи: файл из письма → к строке его заказа, повторный файл → прочь.
+    Трогаются только нетронутые «новые» строки сайта; подходит больше одного заказа — остаётся как есть."""
+    with db.connect() as con:
+        con.execute("BEGIN IMMEDIATE")
+        rows = _all(con, client_id)
+        gone = set()
+        for r in rows:
+            if r["source"] != "site" or r["status"] != "new" or r["planfix_task"] or r["note"] or r["updated_by"]:
+                continue
+            first = next((x for x in rows if x["id"] < r["id"] and x["id"] not in gone and x["source"] == "site"
+                          and _copy(x, r)), None)
+            hits = [x for x in rows if x["planfix_task"] and x["status"] != "cancelled"
+                    and _same(x, r["internal"], r["number"], r["supplier"], r["amount"], r["inv_date"])]
+            if first or len(hits) == 1:
+                con.execute("DELETE FROM invoices WHERE id=?", (r["id"],))
+                gone.add(r["id"])
+                if not first and not hits[0]["file"]:
+                    hits[0].update(file=r["file"], folder=r["folder"])
+                    _update(con, hits[0]["id"], file=r["file"], folder=r["folder"],
+                            positions=hits[0]["positions"] or r["positions"], amount=hits[0]["amount"] or r["amount"])
 
 
 def _all(con, client_id: str) -> list[dict]:
@@ -237,7 +279,7 @@ def merge_planfix(client_id: str, tasks: list[dict], folders: dict[str, str]) ->
                 free = [r for r in rows if not r["planfix_task"]]
                 row = by_file.get(file_of.get(t["id"])) if file_of.get(t["id"]) else None
                 if row is None or row["planfix_task"]:
-                    hits = [r for r in free if _same(r, internal, num, t["supplier"], f["amount"])]
+                    hits = [r for r in free if _same(r, internal, num, t["supplier"], f["amount"], d)]
                     row = hits[0] if len(hits) == 1 else None
                 f["planfix_task"] = t["id"]
             if row is None:
@@ -269,6 +311,7 @@ def site_docs(client) -> list[dict]:
         root = client_root(client)
     except FolderError:
         return []
+    own = pricelists.own_entities(client.id)
     out = []
     for fo in list_folders(client):
         base = root / fo["name"]
@@ -279,13 +322,13 @@ def site_docs(client) -> list[dict]:
             continue
         hit = _docs_cache.get(str(path))
         if not hit or hit[0] != stamp:
-            hit = (stamp, [d for e in pricelists.load(base)["files"] if (d := _site_doc(e))])
+            hit = (stamp, [d for e in pricelists.load(base)["files"] if (d := _site_doc(e, own))])
             _docs_cache[str(path)] = hit
         out += [{**d, "folder": fo["name"], "internal": fo["number"] or fo["name"][:80]} for d in hit[1]]
     return [d for d in out if d["at"] > time.time() - DAYS * 86400]
 
 
-def _site_doc(e: dict) -> dict | None:
+def _site_doc(e: dict, own: list) -> dict | None:
     name = e.get("name") or ""
     if e.get("status") != "done" or not e.get("file") or e.get("kind") == "manual" or name.lower() == "письмо.txt":
         return None
@@ -297,7 +340,10 @@ def _site_doc(e: dict) -> dict | None:
         inv = {"number": n, "date": d or iso_date(e.get("doc_date") or ""), "total": s}
     if not inv:
         return None
-    return {"file": e["file"], "supplier": pricelists.supplier_name(e), "number": inv.get("number") or "",
+    sup = pricelists.supplier_name(e)
+    if pricelists.is_own(e.get("supplier") or "", e.get("supplier_inn") or "", own):
+        sup = pricelists.supplier_name({**e, "supplier": ""}) if e.get("mail") else ""      # прочитан покупатель — мы сами
+    return {"file": e["file"], "supplier": sup, "number": inv.get("number") or "",
             "inv_date": inv.get("date") or iso_date(e.get("doc_date") or ""), "amount": inv.get("total"),
             "positions": ", ".join(str(m["pos"]) for m in e.get("matches") or []), "at": e.get("uploaded_at") or 0}
 
@@ -311,7 +357,12 @@ def merge_site(client_id: str, docs: list[dict]) -> None:
         for d in docs:
             if (d["folder"], d["file"]) in by_file:
                 continue
-            hits = [r for r in rows if _same(r, d["internal"], d["number"], d["supplier"], d["amount"])]
+            if any(_copy(r, d) for r in rows):
+                continue
+            hits = [r for r in rows if r["planfix_task"] and r["status"] != "cancelled"
+                    and _same(r, d["internal"], d["number"], d["supplier"], d["amount"], d["inv_date"])]
+            hits = hits or [r for r in rows if num_key(d["number"]) and num_key(r["number"])
+                            and _same(r, d["internal"], d["number"], d["supplier"], d["amount"])]
             empty = [r for r in hits if not r["file"]]
             if len(empty) == 1:
                 r = empty[0]

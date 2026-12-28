@@ -632,6 +632,7 @@ main[data-tab="bid"] > section[data-group]:not([data-group~="bid"]),
 main[data-tab="chat"] > section[data-group]:not([data-group~="chat"]),
 main[data-tab="web"] > section[data-group]:not([data-group~="web"]),
 main[data-tab="reports"] > section[data-group]:not([data-group~="reports"]),
+main[data-tab="invoices"] > section[data-group]:not([data-group~="invoices"]),
 main[data-tab="spec"] > section[data-group]:not([data-group~="spec"]) { display: none !important; }
 /* «Конкурс» (0.39.0): документы — внизу, когда они загружены; пока их нет — наверху (загрузка на виду) */
 main[data-tab="tender"] > #docs.has-docs { order: 10; }

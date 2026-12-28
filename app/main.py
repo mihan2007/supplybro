@@ -1968,6 +1968,7 @@ async def _inv_sync(client: Client, fresh: bool) -> None:
             except planfix.PlanfixError as exc:
                 invoices.set_state(client.id, str(exc))
         await asyncio.to_thread(lambda: invoices.merge_site(client.id, invoices.site_docs(client)))
+        await asyncio.to_thread(invoices.tidy, client.id)
 
 
 @app.get("/api/clients/{client_id}/invoices")
